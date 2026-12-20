@@ -2,7 +2,9 @@
 
 Power management, telemetry, RGB lighting, and input tuning suite for Linux on the **ASUS ROG Flow Z13 (2025/2026 `GZ302EA`, AMD Ryzen AI Max / Strix Halo)**.
 
-Designed for clean packaging (Gentoo / matrixOS ebuilds, standard `PREFIX`/`DESTDIR` installs) and zero-bloat operation alongside `power-profiles-daemon` and GNOME.
+Designed for clean distro-wide packaging (Gentoo / matrixOS ebuilds, standard `PREFIX`/`DESTDIR` installs) and zero-bloat operation alongside `power-profiles-daemon` on **GNOME, COSMIC, KDE**, or any other desktop environment.
+
+**Safe to enable by default on multi-hardware OS images:** `zenpower` uses an extensible DMI hardware profile registry (`profiles/*.conf`). On supported hardware (currently `ASUS ROG Flow Z13 GZ302EA`), it activates automatically; on any other laptop or desktop, `zenpower-tuner` and `zenpower-watch` cleanly exit `0` with zero changes and zero background overhead (`Restart=on-failure`).
 
 ### What It Solves
 
@@ -31,6 +33,10 @@ zenpower/
 ├── etc/
 │   ├── zenpower.conf               # Feature flag configuration (/etc/zenpower.conf)
 │   └── sysctl.d/99-zenpower.conf   # Dirty writeback batching & NMI watchdog off
+├── lib/
+│   └── zenpower-hw.sh.in           # Shared DMI hardware profile loader
+├── profiles/
+│   └── asus-rog-flow-z13-gz302ea.conf  # Extensible per-laptop hardware profiles
 ├── systemd/
 │   ├── zenpower-tuner.service.in   # Boot / suspend / hibernate / AC udev oneshot unit
 │   └── zenpower-watch.service.in   # Persistent power-profiles-daemon watcher unit
@@ -49,7 +55,8 @@ zenpower/
 |---|---|---|
 | `bash` (>= 4.2) | `zenpower-tuner`, `zenpower-watch`, `zenpower-check`, `zenpower-bench` | `app-shells/bash` |
 | `python3` (>= 3.8, stdlib only) | `zenpower-mon`, `z13-rgb`, `zenpower-tuner`, `zenpower-check` | `dev-lang/python:3` |
-| `ryzenadj` | `zenpower-tuner`, `zenpower-bench` (SMU STAPM/PPT limits) | `sys-power/ryzenadj` |
+| `ryzenadj` | `zenpower-tuner`, `zenpower-bench` (SMU STAPM/PPT limits) | `sys-power/RyzenAdj` |
+| `ryzen_smu` | Kernel module for `ryzenadj` & `zenpower-mon` | `app-admin/ryzen_smu` |
 | `power-profiles-daemon` (`powerprofilesctl`) | `zenpower-tuner`, `zenpower-watch`, `zenpower-check` | `sys-power/power-profiles-daemon` |
 | `systemd` + `udev` (`systemctl`, `udevadm`, `systemd-hwdb`) | Services, AC trigger, touchpad hwdb | `sys-apps/systemd` |
 | `glib` (`gdbus`) | `zenpower-watch` (D-Bus profile monitoring) | `dev-libs/glib` |
@@ -206,6 +213,24 @@ sudo z13-rgb on -b 1 -c 00ffff
 ```
 
 *(After installing `71-touchpad-z13.hwdb` and running `systemd-hwdb update`, detach and reattach the magnetic keyboard folio once — or reboot — so Mutter reloads `ID_INPUT_TOUCHPAD_INTEGRATION=internal`.)*
+
+---
+
+## Adding Support for Another Laptop (Pull Requests Welcome!)
+
+Hardware-specific settings live in `profiles/*.conf` (installed to `/usr/share/zenpower/profiles.d/`, with local user overrides in `/etc/zenpower/profiles.d/`). To add a new laptop:
+
+1. Read your DMI strings:
+   ```bash
+   grep -H . /sys/class/dmi/id/{sys_vendor,product_name,board_name}
+   ```
+2. Copy `profiles/asus-rog-flow-z13-gz302ea.conf` to `profiles/<vendor>-<model>.conf` and set:
+   * `PROFILE_ID` & `PROFILE_NAME`
+   * `DMI_SYS_VENDOR`, `DMI_PRODUCT_NAME`, `DMI_BOARD_NAME` *(extended regexes; empty = wildcard)*
+   * `PROFILE_PCI_PM_DEVS=(...)` *(only PCI devices you've verified are stable with runtime PM `auto`)*
+   * `PROFILE_BAT_*_MW` & `PROFILE_AC_FALLBACK_*_MW` *(or leave empty to skip `ryzenadj`)*
+   * `PROFILE_PLATFORM_PROFILE_SYSFS`, `PROFILE_KBD_BACKLIGHT_LED`, `PROFILE_HAS_Z13_REAR_RGB=0`
+3. Test locally (or force-test with `FORCE_PROFILE="<id>"` in `/etc/zenpower.conf`), run `make check`, and open a PR!
 
 ---
 

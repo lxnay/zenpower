@@ -1,0 +1,90 @@
+# Shared hardware DMI detection & profile loader for zenpower.
+# Sourced by zenpower-tuner, zenpower-watch, and zenpower-check.
+#
+# Scans @SYSCONFDIR@/zenpower/profiles.d/*.conf first (local overrides),
+# then @DATADIR@/zenpower/profiles.d/*.conf (packaged profiles).
+
+ZENPOWER_USER_PROFILES_DIR="${ZENPOWER_USER_PROFILES_DIR:-@SYSCONFDIR@/zenpower/profiles.d}"
+ZENPOWER_SYS_PROFILES_DIR="${ZENPOWER_SYS_PROFILES_DIR:-@DATADIR@/zenpower/profiles.d}"
+ZENPOWER_DMI_DIR="${ZENPOWER_DMI_DIR:-/sys/class/dmi/id}"
+
+_zenpower_read_dmi() {
+    local f="${ZENPOWER_DMI_DIR}/$1"
+    [[ -r "$f" ]] && tr -d '\r\n' < "$f" || echo ""
+}
+
+_zenpower_reset_profile_vars() {
+    PROFILE_ID=""
+    PROFILE_NAME=""
+    DMI_SYS_VENDOR=""
+    DMI_PRODUCT_NAME=""
+    DMI_BOARD_NAME=""
+    PROFILE_PCI_PM_DEVS=()
+    PROFILE_BAT_STAPM_MW=""
+    PROFILE_BAT_FAST_MW=""
+    PROFILE_BAT_SLOW_MW=""
+    PROFILE_AC_FALLBACK_STAPM_MW=""
+    PROFILE_AC_FALLBACK_FAST_MW=""
+    PROFILE_AC_FALLBACK_SLOW_MW=""
+    PROFILE_PLATFORM_PROFILE_SYSFS=""
+    PROFILE_KBD_BACKLIGHT_LED=""
+    PROFILE_HAS_Z13_REAR_RGB=0
+}
+
+# Populates PROFILE_* and DMI_*_ACTUAL variables.
+# Returns 0 if a hardware profile matched (or FORCE_PROFILE matched), 1 otherwise.
+zenpower_detect_hardware() {
+    DMI_VENDOR_ACTUAL="$(_zenpower_read_dmi sys_vendor)"
+    DMI_PRODUCT_ACTUAL="$(_zenpower_read_dmi product_name)"
+    DMI_BOARD_ACTUAL="$(_zenpower_read_dmi board_name)"
+    ZENPOWER_PROFILE_FILE=""
+
+    local force="${FORCE_PROFILE:-}"
+    local dir file
+
+    for dir in "$ZENPOWER_USER_PROFILES_DIR" "$ZENPOWER_SYS_PROFILES_DIR"; do
+        [[ -d "$dir" ]] || continue
+        for file in "$dir"/*.conf; do
+            [[ -r "$file" ]] || continue
+            _zenpower_reset_profile_vars
+            # shellcheck source=/dev/null
+            source "$file"
+
+            if [[ -n "$force" ]]; then
+                if [[ "$PROFILE_ID" == "$force" || "$(basename "$file" .conf)" == "$force" ]]; then
+                    ZENPOWER_PROFILE_FILE="$file"
+                    return 0
+                fi
+                continue
+            fi
+
+            # Require at least one non-empty DMI matcher in a profile
+            if [[ -z "$DMI_SYS_VENDOR" && -z "$DMI_PRODUCT_NAME" && -z "$DMI_BOARD_NAME" ]]; then
+                continue
+            fi
+
+            if [[ -n "$DMI_SYS_VENDOR" ]] && ! [[ "$DMI_VENDOR_ACTUAL" =~ $DMI_SYS_VENDOR ]]; then
+                continue
+            fi
+            if [[ -n "$DMI_PRODUCT_NAME" ]] && ! [[ "$DMI_PRODUCT_ACTUAL" =~ $DMI_PRODUCT_NAME ]]; then
+                continue
+            fi
+            if [[ -n "$DMI_BOARD_NAME" ]] && ! [[ "$DMI_BOARD_ACTUAL" =~ $DMI_BOARD_NAME ]]; then
+                continue
+            fi
+
+            ZENPOWER_PROFILE_FILE="$file"
+            return 0
+        done
+    done
+
+    _zenpower_reset_profile_vars
+    return 1
+}
+
+zenpower_dmi_summary() {
+    printf "vendor='%s' product='%s' board='%s'" \
+        "${DMI_VENDOR_ACTUAL:-unknown}" \
+        "${DMI_PRODUCT_ACTUAL:-unknown}" \
+        "${DMI_BOARD_ACTUAL:-unknown}"
+}

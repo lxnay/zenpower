@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Flag-gated Strix Halo power tuner for ASUS ROG Flow Z13 (GZ302EA).
-# Ties extra powersave tunables to GNOME's "power-saver" profile and reverts cleanly
-# in "balanced" / "performance". Configured via @SYSCONFDIR@/zenpower.conf.
+# Flag-gated, DMI-profile-driven power tuner for AMD Ryzen laptops (ZenPower).
+# Ties extra powersave tunables to "power-saver" profile and reverts cleanly
+# in "balanced" / "performance". Configured via @SYSCONFDIR@/zenpower.conf and
+# hardware profiles in @DATADIR@/zenpower/profiles.d/ (+ @SYSCONFDIR@/zenpower/profiles.d/).
 
 set -euo pipefail
 
 CONF="@SYSCONFDIR@/zenpower.conf"
 BINDIR="@BINDIR@"
+HWLIB="@DATADIR@/zenpower/zenpower-hw.sh"
 
-# Defaults (overridden by @SYSCONFDIR@/zenpower.conf)
+# Defaults (overridden by @SYSCONFDIR@/zenpower.conf, then filled from hardware profile)
+FORCE_PROFILE=""
 ENABLE_EXTRA_POWERSAVE=1
 ENABLE_ASPM_SUPERSAVE=1
 ENABLE_PCI_RUNTIME_PM=1
@@ -18,25 +21,50 @@ ENABLE_DISABLE_BOOST=1
 ENABLE_PANEL_ABM=1
 PANEL_ABM_LEVEL=3
 ENABLE_SMU_BAT_CAP=1
-BAT_STAPM_MW=15000
-BAT_FAST_MW=20000
-BAT_SLOW_MW=15000
-AC_FALLBACK_STAPM_MW=55000
-AC_FALLBACK_FAST_MW=75000
-AC_FALLBACK_SLOW_MW=55000
+BAT_STAPM_MW=""
+BAT_FAST_MW=""
+BAT_SLOW_MW=""
+AC_FALLBACK_STAPM_MW=""
+AC_FALLBACK_FAST_MW=""
+AC_FALLBACK_SLOW_MW=""
 ENABLE_KBD_BL_OFF_BAT=1
 ENABLE_REAR_RGB_OFF=1
 SETTLE_DELAY_SEC=20
 
-# shellcheck source=/dev/null
-[[ -r "$CONF" ]] && source "$CONF"
+load_config_and_profile() {
+    # shellcheck source=/dev/null
+    [[ -r "$CONF" ]] && source "$CONF"
 
-WIFI_DEV="$(basename "$(ls -d /sys/class/net/wl* 2>/dev/null | head -n1)" 2>/dev/null || echo wlp194s0)"
-PCI_PM_DEVS=(0000:c2:00.0 0000:c3:00.0 0000:c4:00.7)
+    if [[ ! -r "$HWLIB" ]]; then
+        echo "zenpower-tuner: Missing hardware helper library ${HWLIB}" >&2
+        return 1
+    fi
+    # shellcheck source=/dev/null
+    source "$HWLIB"
+
+    if ! zenpower_detect_hardware; then
+        return 2
+    fi
+
+    # Resolve profile defaults where /etc/zenpower.conf leaves them empty
+    BAT_STAPM_MW="${BAT_STAPM_MW:-${PROFILE_BAT_STAPM_MW}}"
+    BAT_FAST_MW="${BAT_FAST_MW:-${PROFILE_BAT_FAST_MW}}"
+    BAT_SLOW_MW="${BAT_SLOW_MW:-${PROFILE_BAT_SLOW_MW}}"
+    AC_FALLBACK_STAPM_MW="${AC_FALLBACK_STAPM_MW:-${PROFILE_AC_FALLBACK_STAPM_MW}}"
+    AC_FALLBACK_FAST_MW="${AC_FALLBACK_FAST_MW:-${PROFILE_AC_FALLBACK_FAST_MW}}"
+    AC_FALLBACK_SLOW_MW="${AC_FALLBACK_SLOW_MW:-${PROFILE_AC_FALLBACK_SLOW_MW}}"
+    return 0
+}
+
+WIFI_DEV="$(basename "$(ls -d /sys/class/net/wl* 2>/dev/null | head -n1)" 2>/dev/null || echo "")"
 
 get_ac_online() {
     if [[ -r /sys/class/power_supply/AC0/online ]]; then
         cat /sys/class/power_supply/AC0/online
+    elif [[ -r /sys/class/power_supply/ADP0/online ]]; then
+        cat /sys/class/power_supply/ADP0/online
+    elif [[ -r /sys/class/power_supply/ADP1/online ]]; then
+        cat /sys/class/power_supply/ADP1/online
     elif [[ -r /sys/class/power_supply/BAT0/status && "$(< /sys/class/power_supply/BAT0/status)" != "Discharging" ]]; then
         echo 1
     else
@@ -61,19 +89,28 @@ get_profile() {
 
 set_pci_pm() {
     local mode="$1"
-    for d in "${PCI_PM_DEVS[@]}"; do
+    local d
+    for d in "${PROFILE_PCI_PM_DEVS[@]}"; do
         [[ -w "/sys/bus/pci/devices/${d}/power/control" ]] && echo "$mode" > "/sys/bus/pci/devices/${d}/power/control"
     done
 }
 
-restore_ac_smu() {
-    if [[ -r /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy && -w /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy ]]; then
+poke_platform_profile() {
+    local pfile="${PROFILE_PLATFORM_PROFILE_SYSFS:-}"
+    if [[ -n "$pfile" && -r "$pfile" && -w "$pfile" ]]; then
         local cur_policy
-        cur_policy="$(< /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy)"
-        echo "$cur_policy" > /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy || true
+        cur_policy="$(< "$pfile")"
+        echo "$cur_policy" > "$pfile" || true
+        return 0
+    fi
+    return 1
+}
+
+restore_ac_smu() {
+    if poke_platform_profile; then
         sleep 1
     fi
-    if [[ -r /sys/kernel/ryzen_smu_drv/pm_table ]] && command -v ryzenadj >/dev/null 2>&1; then
+    if [[ -n "$AC_FALLBACK_STAPM_MW" && -r /sys/kernel/ryzen_smu_drv/pm_table ]] && command -v ryzenadj >/dev/null 2>&1; then
         local stapm_w
         stapm_w="$(python3 -c 'import struct; d=open("/sys/kernel/ryzen_smu_drv/pm_table","rb").read(4); print(int(struct.unpack("<f", d)[0]))' 2>/dev/null || echo 0)"
         if (( stapm_w > 0 && stapm_w <= 35 )); then
@@ -81,7 +118,7 @@ restore_ac_smu() {
             ryzenadj \
                 --stapm-limit="${AC_FALLBACK_STAPM_MW}" \
                 --fast-limit="${AC_FALLBACK_FAST_MW}" \
-                --slow-limit="${AC_FALLBACK_SLOW_MW}" >/dev/null
+                --slow-limit="${AC_FALLBACK_SLOW_MW}" >/dev/null || true
         fi
     fi
 }
@@ -97,10 +134,10 @@ apply_once() {
         want_extra=1
     fi
 
-    echo "zenpower-tuner[${pass}]: ac=${ac_online} profile=${profile} extra_powersave=${want_extra}"
+    echo "zenpower-tuner[${pass}]: hw=${PROFILE_ID} ac=${ac_online} profile=${profile} extra_powersave=${want_extra}"
 
-    # 1. Rear RGB LEDs (0B05:18C6)
-    if [[ "${ENABLE_REAR_RGB_OFF}" == "1" && -x "${BINDIR}/z13-rgb" ]]; then
+    # 1. Rear RGB LEDs (only on hardware profiles with the Z13 0B05:18C6 controller)
+    if [[ "${PROFILE_HAS_Z13_REAR_RGB:-0}" == "1" && "${ENABLE_REAR_RGB_OFF}" == "1" && -x "${BINDIR}/z13-rgb" ]]; then
         "${BINDIR}/z13-rgb" off || true
     fi
 
@@ -113,15 +150,17 @@ apply_once() {
         fi
     fi
 
-    # 3. PCI Runtime PM (Wi-Fi, NVMe, Sensor Hub)
-    if (( want_extra == 1 )) && [[ "${ENABLE_PCI_RUNTIME_PM}" == "1" ]]; then
-        set_pci_pm auto
-    else
-        set_pci_pm on
+    # 3. PCI Runtime PM (hardware profile's vetted PCI devices)
+    if (( ${#PROFILE_PCI_PM_DEVS[@]} > 0 )); then
+        if (( want_extra == 1 )) && [[ "${ENABLE_PCI_RUNTIME_PM}" == "1" ]]; then
+            set_pci_pm auto
+        else
+            set_pci_pm on
+        fi
     fi
 
     # 4. Wi-Fi TX power
-    if [[ -d "/sys/class/net/${WIFI_DEV}" ]] && command -v iw >/dev/null 2>&1; then
+    if [[ -n "$WIFI_DEV" && -d "/sys/class/net/${WIFI_DEV}" ]] && command -v iw >/dev/null 2>&1; then
         if (( want_extra == 1 )) && [[ "${ENABLE_WIFI_TXPOWER}" == "1" ]]; then
             iw dev "$WIFI_DEV" set txpower fixed "${WIFI_TXPOWER_MBM}" 2>/dev/null || true
         else
@@ -149,20 +188,20 @@ apply_once() {
 
     # 7. SMU power limits & keyboard backlight (battery vs AC)
     if [[ "$ac_online" == "0" ]]; then
-        if [[ "${ENABLE_SMU_BAT_CAP}" == "1" && "$profile" == "power-saver" ]] && command -v ryzenadj >/dev/null 2>&1; then
-            ryzenadj \
+        if [[ "${ENABLE_SMU_BAT_CAP}" == "1" && "$profile" == "power-saver" && -n "$BAT_STAPM_MW" ]] && command -v ryzenadj >/dev/null 2>&1; then
+            if ryzenadj \
                 --stapm-limit="${BAT_STAPM_MW}" \
                 --fast-limit="${BAT_FAST_MW}" \
-                --slow-limit="${BAT_SLOW_MW}" >/dev/null
-            echo "zenpower-tuner[${pass}]: Battery SMU capped (${BAT_STAPM_MW}/${BAT_FAST_MW}/${BAT_SLOW_MW} mW)"
-        elif [[ "$profile" != "power-saver" ]]; then
-            if [[ -r /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy && -w /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy ]]; then
-                cat /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy > /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy || true
+                --slow-limit="${BAT_SLOW_MW}" >/dev/null 2>&1; then
+                echo "zenpower-tuner[${pass}]: Battery SMU capped (${BAT_STAPM_MW}/${BAT_FAST_MW}/${BAT_SLOW_MW} mW)"
             fi
+        elif [[ "$profile" != "power-saver" ]]; then
+            poke_platform_profile || true
         fi
 
-        if [[ "$pass" == "now" && "${ENABLE_KBD_BL_OFF_BAT}" == "1" && -w /sys/class/leds/asus::kbd_backlight/brightness ]]; then
-            echo 0 > /sys/class/leds/asus::kbd_backlight/brightness
+        local kbd_led="/sys/class/leds/${PROFILE_KBD_BACKLIGHT_LED}/brightness"
+        if [[ "$pass" == "now" && -n "${PROFILE_KBD_BACKLIGHT_LED}" && "${ENABLE_KBD_BL_OFF_BAT}" == "1" && -w "$kbd_led" ]]; then
+            echo 0 > "$kbd_led"
         fi
     else
         restore_ac_smu
@@ -188,27 +227,47 @@ case "${1:-}" in
             echo "${key}=${val}" >> "$CONF"
         fi
         echo "Updated ${CONF}: ${key}=${val}"
-        # shellcheck source=/dev/null
-        source "$CONF"
-        apply_once "now"
+        if load_config_and_profile; then
+            apply_once "now"
+        else
+            echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — config saved, not applied."
+        fi
         ;;
     --status)
         echo "=== Config (${CONF}) ==="
         grep -E '^[A-Z0-9_]+=' "$CONF" 2>/dev/null || echo "(no ${CONF}, using built-in defaults)"
         echo ""
-        echo "=== Live state ==="
-        echo "ac_online=$(get_ac_online)  profile=$(get_profile)"
-        echo "aspm=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null)"
-        echo "boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)  abm=$(cat /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null)"
-        for d in "${PCI_PM_DEVS[@]}"; do
-            echo "pci ${d}: ctrl=$(cat "/sys/bus/pci/devices/${d}/power/control" 2>/dev/null) status=$(cat "/sys/bus/pci/devices/${d}/power/runtime_status" 2>/dev/null)"
-        done
-        iw dev "$WIFI_DEV" info 2>/dev/null | grep txpower || true
+        echo "=== Hardware Profile ==="
+        if load_config_and_profile; then
+            echo "matched=${PROFILE_ID} (${PROFILE_NAME})"
+            echo "file=${ZENPOWER_PROFILE_FILE}"
+            echo "dmi=$(zenpower_dmi_summary)"
+            echo ""
+            echo "=== Live state ==="
+            echo "ac_online=$(get_ac_online)  profile=$(get_profile)"
+            echo "aspm=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null)"
+            echo "boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)  abm=$(cat /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null)"
+            for d in "${PROFILE_PCI_PM_DEVS[@]}"; do
+                echo "pci ${d}: ctrl=$(cat "/sys/bus/pci/devices/${d}/power/control" 2>/dev/null) status=$(cat "/sys/bus/pci/devices/${d}/power/runtime_status" 2>/dev/null)"
+            done
+            [[ -n "$WIFI_DEV" ]] && iw dev "$WIFI_DEV" info 2>/dev/null | grep txpower || true
+        else
+            echo "matched=none (unsupported hardware — zenpower inactive)"
+            echo "dmi=$(zenpower_dmi_summary)"
+        fi
         ;;
     --no-delay)
+        if ! load_config_and_profile; then
+            echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — skipping."
+            exit 0
+        fi
         apply_once "now"
         ;;
     --settle|"")
+        if ! load_config_and_profile; then
+            echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — skipping."
+            exit 0
+        fi
         sleep 2
         apply_once "now"
         if (( SETTLE_DELAY_SEC > 2 )); then

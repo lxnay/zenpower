@@ -5,6 +5,7 @@
 set -uo pipefail
 
 BINDIR="@BINDIR@"
+DATADIR="@DATADIR@"
 SYSCONFDIR="@SYSCONFDIR@"
 SYSTEMD_UNITDIR="@SYSTEMD_UNITDIR@"
 UDEV_DIR="@UDEV_DIR@"
@@ -20,6 +21,10 @@ fail() { printf "  [FAIL] %s\n" "$1"; ((FAIL++)); }
 
 read_sys() { [[ -r "$1" ]] && tr -d '\n' < "$1" || echo ""; }
 
+FORCE_PROFILE=""
+# shellcheck source=/dev/null
+[[ -r "${SYSCONFDIR}/zenpower.conf" ]] && source "${SYSCONFDIR}/zenpower.conf"
+
 ac_online="$(read_sys /sys/class/power_supply/AC0/online)"
 bat_status="$(read_sys /sys/class/power_supply/BAT0/status)"
 mode="UNKNOWN"
@@ -30,6 +35,20 @@ elif [[ "$ac_online" == "0" ]]; then
 fi
 
 echo "=== ZenPower Health Check — Mode: ${mode} (BAT0: ${bat_status}) ==="
+echo ""
+
+echo "0. Hardware profile detection (DMI)"
+if [[ -r "${DATADIR}/zenpower/zenpower-hw.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${DATADIR}/zenpower/zenpower-hw.sh"
+    if zenpower_detect_hardware; then
+        ok "Matched profile: ${PROFILE_ID} (${PROFILE_NAME}) [${ZENPOWER_PROFILE_FILE}]"
+    else
+        warn "No matching hardware profile for $(zenpower_dmi_summary) — zenpower is cleanly inactive on this machine"
+    fi
+else
+    fail "Missing hardware helper: ${DATADIR}/zenpower/zenpower-hw.sh"
+fi
 echo ""
 
 echo "1. Kernel cmdline & tunables"
@@ -115,6 +134,8 @@ echo ""
 echo "4. Installed automation (config, scripts, systemd, udev, sysctl)"
 for f in \
     "${SYSCONFDIR}/zenpower.conf" \
+    "${DATADIR}/zenpower/zenpower-hw.sh" \
+    "${DATADIR}/zenpower/profiles.d/asus-rog-flow-z13-gz302ea.conf" \
     "${BINDIR}/zenpower-tuner" \
     "${BINDIR}/zenpower-watch" \
     "${BINDIR}/z13-rgb" \

@@ -17,7 +17,9 @@ Hardware-specific identifiers baked into this repo:
 
 ## Repository Layout & Build Model
 
-* `*.in` files (`bin/zenpower-tuner.in`, `bin/zenpower-watch.in`, `bin/zenpower-check.in`, `systemd/*.service.in`) are templated with `@PREFIX@`, `@BINDIR@`, `@SYSCONFDIR@`, `@SYSTEMD_UNITDIR@`, `@UDEV_DIR@`, `@SYSCTL_DIR@`.
+* `*.in` files (`bin/zenpower-tuner.in`, `bin/zenpower-watch.in`, `bin/zenpower-check.in`, `lib/zenpower-hw.sh.in`, `systemd/*.service.in`) are templated with `@PREFIX@`, `@BINDIR@`, `@DATADIR@`, `@SYSCONFDIR@`, `@SYSTEMD_UNITDIR@`, `@UDEV_DIR@`, `@SYSCTL_DIR@`.
+* Hardware profiles live in `profiles/*.conf` (installed to `@DATADIR@/zenpower/profiles.d/`; local overrides in `@SYSCONFDIR@/zenpower/profiles.d/` take precedence) and are matched via DMI (`sys_vendor`, `product_name`, `board_name`) in `lib/zenpower-hw.sh.in`.
+* **Safe on unsupported hardware:** When no profile matches (and `FORCE_PROFILE` is unset), both `zenpower-tuner` and `zenpower-watch` must exit `0` without modifying system state, and `zenpower-watch.service` uses `Restart=on-failure` so it stays cleanly stopped with zero overhead on non-matching hardware.
 * `Makefile` renders templates into `build/` via `sed` and tracks build variables in `build/.build-vars` so switching `PREFIX` (e.g. `/usr/local` vs `/usr`) automatically regenerates outputs.
 * **Never hardcode `/usr/local/bin` or `/etc/systemd/system`** in templated scripts or unit files — always use the `@...@` tokens so Gentoo/distro `PREFIX=/usr` installs resolve cleanly.
 * `make install` must remain **100% `DESTDIR`-safe** and non-destructive:

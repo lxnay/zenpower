@@ -1,8 +1,9 @@
-# ZenPower — Power & hardware tuning suite for ASUS ROG Flow Z13 (GZ302EA / Strix Halo)
+# ZenPower — Power & hardware tuning suite for AMD Ryzen laptops (ASUS ROG Flow Z13 GZ302EA, extensible via profiles/)
 #
 # Standard GNU/Gentoo installation variables:
 #   PREFIX          Base install prefix (default: /usr/local; use /usr for distro packages)
 #   BINDIR          Executable install dir (default: $(PREFIX)/bin)
+#   DATADIR         Shared data dir (default: $(PREFIX)/share)
 #   SYSCONFDIR      Configuration dir (default: /etc)
 #   SYSTEMD_UNITDIR systemd system unit dir (auto: /usr/lib/systemd/system if PREFIX=/usr, else /etc/systemd/system)
 #   UDEV_DIR        udev base dir containing rules.d & hwdb.d (auto: /usr/lib/udev if PREFIX=/usr, else /etc/udev)
@@ -12,6 +13,7 @@
 
 PREFIX          ?= /usr/local
 BINDIR          ?= $(PREFIX)/bin
+DATADIR         ?= $(PREFIX)/share
 SYSCONFDIR      ?= /etc
 DESTDIR         ?=
 FORCE_CONF      ?= 0
@@ -29,12 +31,13 @@ endif
 
 BUILDDIR        := build
 INSTALL         := install
-BUILD_VARS      := $(PREFIX)|$(BINDIR)|$(SYSCONFDIR)|$(SYSTEMD_UNITDIR)|$(UDEV_DIR)|$(SYSCTL_DIR)
+BUILD_VARS      := $(PREFIX)|$(BINDIR)|$(DATADIR)|$(SYSCONFDIR)|$(SYSTEMD_UNITDIR)|$(UDEV_DIR)|$(SYSCTL_DIR)
 VARS_STAMP      := $(BUILDDIR)/.build-vars
 
 SED_SUBST = sed \
 	-e 's|@PREFIX@|$(PREFIX)|g' \
 	-e 's|@BINDIR@|$(BINDIR)|g' \
+	-e 's|@DATADIR@|$(DATADIR)|g' \
 	-e 's|@SYSCONFDIR@|$(SYSCONFDIR)|g' \
 	-e 's|@SYSTEMD_UNITDIR@|$(SYSTEMD_UNITDIR)|g' \
 	-e 's|@UDEV_DIR@|$(UDEV_DIR)|g' \
@@ -45,6 +48,9 @@ BUILT_BINS := \
 	$(BUILDDIR)/zenpower-watch \
 	$(BUILDDIR)/zenpower-check
 
+BUILT_LIBS := \
+	$(BUILDDIR)/zenpower-hw.sh
+
 BUILT_UNITS := \
 	$(BUILDDIR)/zenpower-tuner.service \
 	$(BUILDDIR)/zenpower-watch.service
@@ -54,9 +60,11 @@ STATIC_BINS := \
 	bin/zenpower-bench \
 	bin/z13-rgb
 
+PROFILES := $(wildcard profiles/*.conf)
+
 .PHONY: all check install activate uninstall clean help FORCE
 
-all: $(BUILT_BINS) $(BUILT_UNITS)
+all: $(BUILT_BINS) $(BUILT_LIBS) $(BUILT_UNITS)
 
 $(BUILDDIR):
 	mkdir -p $(BUILDDIR)
@@ -76,13 +84,17 @@ $(BUILDDIR)/zenpower-check: bin/zenpower-check.in $(VARS_STAMP)
 	$(SED_SUBST) $< > $@
 	chmod 0755 $@
 
+$(BUILDDIR)/zenpower-hw.sh: lib/zenpower-hw.sh.in $(VARS_STAMP)
+	$(SED_SUBST) $< > $@
+	chmod 0644 $@
+
 $(BUILDDIR)/%.service: systemd/%.service.in $(VARS_STAMP)
 	$(SED_SUBST) $< > $@
 	chmod 0644 $@
 
 check: all
-	@echo "Checking shell script syntax..."
-	bash -n $(BUILT_BINS) bin/zenpower-bench
+	@echo "Checking shell script & profile syntax..."
+	bash -n $(BUILT_BINS) $(BUILT_LIBS) bin/zenpower-bench $(PROFILES)
 	@echo "Checking Python script syntax..."
 	python3 -c 'import ast, sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]' bin/zenpower-mon bin/z13-rgb
 	@echo "Checking for unsubstituted template tokens..."
@@ -92,13 +104,16 @@ check: all
 install: all
 	$(INSTALL) -d \
 		$(DESTDIR)$(BINDIR) \
-		$(DESTDIR)$(SYSCONFDIR) \
+		$(DESTDIR)$(DATADIR)/zenpower/profiles.d \
+		$(DESTDIR)$(SYSCONFDIR)/zenpower/profiles.d \
 		$(DESTDIR)$(SYSTEMD_UNITDIR) \
 		$(DESTDIR)$(UDEV_DIR)/rules.d \
 		$(DESTDIR)$(UDEV_DIR)/hwdb.d \
 		$(DESTDIR)$(SYSCTL_DIR)
 
 	$(INSTALL) -m 0755 $(BUILT_BINS) $(STATIC_BINS) $(DESTDIR)$(BINDIR)/
+	$(INSTALL) -m 0644 $(BUILT_LIBS) $(DESTDIR)$(DATADIR)/zenpower/
+	$(INSTALL) -m 0644 $(PROFILES) $(DESTDIR)$(DATADIR)/zenpower/profiles.d/
 
 	@if [ ! -e "$(DESTDIR)$(SYSCONFDIR)/zenpower.conf" ] || [ "$(FORCE_CONF)" = "1" ]; then \
 		$(INSTALL) -m 0644 etc/zenpower.conf $(DESTDIR)$(SYSCONFDIR)/zenpower.conf; \
@@ -134,11 +149,13 @@ uninstall:
 		$(DESTDIR)$(BINDIR)/zenpower-mon \
 		$(DESTDIR)$(BINDIR)/zenpower-bench \
 		$(DESTDIR)$(BINDIR)/z13-rgb \
+		$(DESTDIR)$(DATADIR)/zenpower/zenpower-hw.sh \
 		$(DESTDIR)$(SYSTEMD_UNITDIR)/zenpower-tuner.service \
 		$(DESTDIR)$(SYSTEMD_UNITDIR)/zenpower-watch.service \
 		$(DESTDIR)$(UDEV_DIR)/rules.d/99-zenpower.rules \
 		$(DESTDIR)$(UDEV_DIR)/hwdb.d/71-touchpad-z13.hwdb \
 		$(DESTDIR)$(SYSCTL_DIR)/99-zenpower.conf
+	rm -rf $(DESTDIR)$(DATADIR)/zenpower/profiles.d
 	@if [ "$(PURGE_CONF)" = "1" ]; then \
 		rm -f $(DESTDIR)$(SYSCONFDIR)/zenpower.conf; \
 	else \
@@ -150,9 +167,9 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  make [PREFIX=/usr]            Build scripts and systemd units into build/"
-	@echo "  make check                    Validate shell/Python syntax and template substitution"
-	@echo "  make install [DESTDIR=...]    Install binaries, configs, systemd units, udev rules/hwdb"
+	@echo "  make [PREFIX=/usr]            Build scripts, helpers, and systemd units into build/"
+	@echo "  make check                    Validate shell/Python/profile syntax and template substitution"
+	@echo "  make install [DESTDIR=...]    Install binaries, profiles, configs, systemd units, udev rules/hwdb"
 	@echo "  make activate                 Reload sysctl/systemd/udev/hwdb and enable services (live host)"
 	@echo "  make uninstall [PURGE_CONF=1] Remove installed files"
 	@echo "  make clean                    Remove build artifacts"
