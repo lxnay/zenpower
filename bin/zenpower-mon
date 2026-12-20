@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Live power & telemetry monitor for ASUS ROG Flow Z13 (GZ302EA / Strix Halo)."""
+
+import argparse
+import csv
+import glob
+import os
+import struct
+import sys
+import time
+from datetime import datetime
+
+
+def read_str(path, default=""):
+    try:
+        with open(path, "r") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def read_int(path, default=None):
+    val = read_str(path)
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return default
+
+
+def find_hwmon(name):
+    for p in glob.glob("/sys/class/hwmon/hwmon*/name"):
+        if read_str(p) == name:
+            return os.path.dirname(p)
+    return None
+
+
+def parse_active_dpm(path):
+    for line in read_str(path).splitlines():
+        if "*" in line:
+            parts = line.split()
+            if len(parts) >= 2:
+                return parts[1]
+    return "?"
+
+
+def read_smu_pm_table():
+    path = "/sys/kernel/ryzen_smu_drv/pm_table"
+    ver_path = "/sys/kernel/ryzen_smu_drv/pm_table_version"
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        with open(ver_path, "rb") as f:
+            ver = f.read().hex()
+        v = struct.unpack("<" + "f" * (len(data) // 4), data)
+    except OSError:
+        return None
+
+    info = {
+        "version": ver,
+        "stapm_lim": v[0],
+        "stapm_w": v[1],
+        "fast_lim": v[2],
+        "fast_w": v[3],
+        "slow_lim": v[4],
+        "slow_w": v[5],
+        "socket_w": v[65] if len(v) > 65 else v[3],
+    }
+    # Strix Halo PM table 0x0064020c (0c026400 little-endian)
+    if ver == "0c026400" and len(v) > 360:
+        info.update({
+            "vdd_w": v[203],
+            "soc_w": v[208],
+            "misc_w": v[213],
+            "gfxclk": v[342],
+            "fclk": v[348],
+            "uclk": v[349],
+            "memclk": v[350],
+            "socclk": v[356],
+            "dispclk": v[358],
+        })
+    return info
+
+
+def collect_sample(amdgpu_hwmon, asus_hwmon):
+    bat_status = read_str("/sys/class/power_supply/BAT0/status", "?")
+    ac_online = read_int("/sys/class/power_supply/AC0/online", -1)
+    bat_pw = (read_int("/sys/class/power_supply/BAT0/power_now", 0) or 0) / 1e6
+    bat_en = (read_int("/sys/class/power_supply/BAT0/energy_now", 0) or 0) / 1e6
+    bat_full = (read_int("/sys/class/power_supply/BAT0/energy_full", 0) or 0) / 1e6
+    bat_pct = read_int("/sys/class/power_supply/BAT0/capacity", 0) or 0
+
+    apu_w = None
+    if amdgpu_hwmon:
+        raw = read_int(os.path.join(amdgpu_hwmon, "power1_average"))
+        if raw is not None:
+            apu_w = raw / 1e6
+
+    fan1 = read_int(os.path.join(asus_hwmon, "fan1_input"), 0) if asus_hwmon else 0
+    fan2 = read_int(os.path.join(asus_hwmon, "fan2_input"), 0) if asus_hwmon else 0
+
+    pstate_status = read_str("/sys/devices/system/cpu/amd_pstate/status", "?")
+    driver = read_str("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver", "?")
+    gov = read_str("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "?")
+    epp = read_str("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference", "none")
+    min_f = (read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq", 0) or 0) / 1000.0
+
+    freqs = []
+    for p in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq"):
+        f = read_int(p)
+        if f is not None:
+            freqs.append(f / 1000.0)
+    f_min = min(freqs) if freqs else 0.0
+    f_avg = sum(freqs) / len(freqs) if freqs else 0.0
+    f_max = max(freqs) if freqs else 0.0
+
+    gpu_dir = "/sys/class/drm/card1/device"
+    gpu_busy = read_int(f"{gpu_dir}/gpu_busy_percent", 0) or 0
+    dpm_lvl = read_str(f"{gpu_dir}/power_dpm_force_performance_level", "?")
+    sclk = parse_active_dpm(f"{gpu_dir}/pp_dpm_sclk")
+    mclk = parse_active_dpm(f"{gpu_dir}/pp_dpm_mclk")
+    fclk = parse_active_dpm(f"{gpu_dir}/pp_dpm_fclk")
+    abm = read_str("/sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings", "?")
+
+    bl_cur = read_int("/sys/class/backlight/amdgpu_bl1/actual_brightness", 0) or 0
+    bl_max = read_int("/sys/class/backlight/amdgpu_bl1/max_brightness", 1) or 1
+    bl_pct = 100.0 * bl_cur / bl_max
+
+    aspm_raw = read_str("/sys/module/pcie_aspm/parameters/policy", "?")
+    aspm = "?"
+    for tok in aspm_raw.split():
+        if tok.startswith("[") and tok.endswith("]"):
+            aspm = tok[1:-1]
+
+    nmi = read_str("/proc/sys/kernel/nmi_watchdog", "?")
+    wq_pe = read_str("/sys/module/workqueue/parameters/power_efficient", "?")
+    plat_prof = read_str("/sys/class/platform-profile/platform-profile-1/profile", "?")
+
+    smu = read_smu_pm_table()
+    plat_w = (bat_pw - apu_w) if (apu_w is not None and bat_status == "Discharging") else None
+    est_h = (bat_en / bat_pw) if (bat_status == "Discharging" and bat_pw > 0.5) else None
+
+    warnings = []
+    if pstate_status != "active":
+        warnings.append(f"amd_pstate={pstate_status} (want active)")
+    if epp == "none":
+        warnings.append("EPP unavailable")
+    if min_f > 700:
+        warnings.append(f"scaling_min_freq={min_f:.0f}MHz")
+    if nmi == "1":
+        warnings.append("nmi_watchdog=1")
+    if wq_pe == "N":
+        warnings.append("workqueue.power_efficient=N")
+    if ac_online == 0 and dpm_lvl != "low":
+        warnings.append(f"amdgpu_dpm={dpm_lvl}")
+
+    return {
+        "ts": datetime.now().strftime("%H:%M:%S"),
+        "ac": ac_online,
+        "bat_status": bat_status,
+        "bat_pct": bat_pct,
+        "bat_en": bat_en,
+        "bat_full": bat_full,
+        "bat_w": bat_pw,
+        "est_h": est_h,
+        "apu_w": apu_w,
+        "plat_w": plat_w,
+        "fan1": fan1,
+        "fan2": fan2,
+        "pstate": pstate_status,
+        "driver": driver,
+        "gov": gov,
+        "epp": epp,
+        "f_min": f_min,
+        "f_avg": f_avg,
+        "f_max": f_max,
+        "gpu_busy": gpu_busy,
+        "dpm_lvl": dpm_lvl,
+        "sclk": sclk,
+        "mclk": mclk,
+        "fclk": fclk,
+        "abm": abm,
+        "bl_pct": bl_pct,
+        "aspm": aspm,
+        "nmi": nmi,
+        "wq_pe": wq_pe,
+        "plat_prof": plat_prof,
+        "smu": smu,
+        "warnings": warnings,
+    }
+
+
+def render(s, clear=False):
+    if clear:
+        sys.stdout.write("\033[2J\033[H")
+    smu = s["smu"] or {}
+    est_str = f" (~{s['est_h']:.1f}h left)" if s["est_h"] is not None else ""
+    apu_str = f"{s['apu_w']:5.2f} W" if s["apu_w"] is not None else "  ?  W"
+    plat_str = f"{s['plat_w']:5.2f} W" if s["plat_w"] is not None else "   n/a "
+    src = "AC" if s["ac"] == 1 else "BAT"
+
+    print(f"=== ZenPower Monitor [{s['ts']}] ({src} / {s['bat_status']}) ===")
+    print(f"Battery : {s['bat_w']:5.2f} W  | {s['bat_pct']:3d}% ({s['bat_en']:.1f}/{s['bat_full']:.1f} Wh){est_str}")
+    print(f"Split   : APU={apu_str}  Platform(display/RAM/SSD/WiFi)={plat_str}  Fans={s['fan1']}/{s['fan2']} RPM")
+    if smu:
+        rails = ""
+        if "vdd_w" in smu:
+            rails = f"  [VDD={smu['vdd_w']:.2f}W SOC={smu['soc_w']:.2f}W MISC={smu['misc_w']:.2f}W]"
+        print(f"SMU PPT : {smu['fast_w']:5.2f} W  (limits STAPM/Fast/Slow={smu['stapm_lim']:.0f}/{smu['fast_lim']:.0f}/{smu['slow_lim']:.0f} W){rails}")
+    print(f"CPU     : {s['driver']} ({s['pstate']})  gov={s['gov']}  EPP={s['epp']}  MHz={s['f_min']:.0f}..{s['f_max']:.0f} (avg {s['f_avg']:.0f})")
+    print(f"GPU/Disp: busy={s['gpu_busy']:2d}%  dpm={s['dpm_lvl']}  sclk={s['sclk']} mclk={s['mclk']} fclk={s['fclk']}  ABM={s['abm']}  BL={s['bl_pct']:.0f}%")
+    print(f"Platform: profile={s['plat_prof']}  ASPM={s['aspm']}  nmi_watchdog={s['nmi']}  wq_power_efficient={s['wq_pe']}")
+    if s["warnings"]:
+        print("WARN    : " + " | ".join(s["warnings"]))
+    else:
+        print("Status  : OK (all key power-saving settings active)")
+    sys.stdout.flush()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Live power monitor for ROG Flow Z13 (Strix Halo)")
+    ap.add_argument("-i", "--interval", type=float, default=2.0, help="Refresh interval in seconds (default: 2)")
+    ap.add_argument("--once", action="store_true", help="Print one sample and exit")
+    ap.add_argument("--csv", metavar="FILE", help="Append samples to a CSV file")
+    args = ap.parse_args()
+
+    amdgpu_hwmon = find_hwmon("amdgpu")
+    asus_hwmon = find_hwmon("asus")
+
+    csv_file = None
+    csv_writer = None
+    if args.csv:
+        exists = os.path.exists(args.csv)
+        csv_file = open(args.csv, "a", newline="")
+        csv_writer = csv.writer(csv_file)
+        if not exists:
+            csv_writer.writerow([
+                "timestamp", "bat_status", "bat_pct", "bat_w", "apu_w", "plat_w",
+                "vdd_w", "soc_w", "cpu_avg_mhz", "gpu_busy", "dpm_lvl", "bl_pct", "epp", "aspm"
+            ])
+
+    try:
+        while True:
+            s = collect_sample(amdgpu_hwmon, asus_hwmon)
+            render(s, clear=not args.once)
+            if csv_writer:
+                smu = s["smu"] or {}
+                csv_writer.writerow([
+                    datetime.now().isoformat(timespec="seconds"),
+                    s["bat_status"], s["bat_pct"], f"{s['bat_w']:.2f}",
+                    f"{s['apu_w']:.2f}" if s["apu_w"] is not None else "",
+                    f"{s['plat_w']:.2f}" if s["plat_w"] is not None else "",
+                    f"{smu['vdd_w']:.2f}" if "vdd_w" in smu else "",
+                    f"{smu['soc_w']:.2f}" if "soc_w" in smu else "",
+                    f"{s['f_avg']:.0f}", s["gpu_busy"], s["dpm_lvl"],
+                    f"{s['bl_pct']:.0f}", s["epp"], s["aspm"],
+                ])
+                csv_file.flush()
+            if args.once:
+                break
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if csv_file:
+            csv_file.close()
+
+
+if __name__ == "__main__":
+    main()

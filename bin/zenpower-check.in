@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Health check for ASUS ROG Flow Z13 (GZ302EA / Strix Halo) power setup.
+# Works both plugged (AC) and unplugged (Battery); exits non-zero if any check fails.
+
+set -uo pipefail
+
+BINDIR="@BINDIR@"
+SYSCONFDIR="@SYSCONFDIR@"
+SYSTEMD_UNITDIR="@SYSTEMD_UNITDIR@"
+UDEV_DIR="@UDEV_DIR@"
+SYSCTL_DIR="@SYSCTL_DIR@"
+
+PASS=0
+WARN=0
+FAIL=0
+
+ok()   { printf "  [PASS] %s\n" "$1"; ((PASS++)); }
+warn() { printf "  [WARN] %s\n" "$1"; ((WARN++)); }
+fail() { printf "  [FAIL] %s\n" "$1"; ((FAIL++)); }
+
+read_sys() { [[ -r "$1" ]] && tr -d '\n' < "$1" || echo ""; }
+
+ac_online="$(read_sys /sys/class/power_supply/AC0/online)"
+bat_status="$(read_sys /sys/class/power_supply/BAT0/status)"
+mode="UNKNOWN"
+if [[ "$ac_online" == "1" ]]; then
+    mode="AC (Plugged)"
+elif [[ "$ac_online" == "0" ]]; then
+    mode="BATTERY (Unplugged)"
+fi
+
+echo "=== ZenPower Health Check — Mode: ${mode} (BAT0: ${bat_status}) ==="
+echo ""
+
+echo "1. Kernel cmdline & tunables"
+cmdline="$(cat /proc/cmdline)"
+if [[ "$cmdline" == *"amd_pstate=guided"* ]]; then
+    fail "amd_pstate=guided is still in /proc/cmdline (breaks PPD CPU driver)"
+else
+    ok "amd_pstate=guided absent from /proc/cmdline"
+fi
+
+wq_pe="$(read_sys /sys/module/workqueue/parameters/power_efficient)"
+if [[ "$wq_pe" == "Y" ]]; then
+    ok "workqueue.power_efficient = Y"
+else
+    fail "workqueue.power_efficient = '${wq_pe}' (expected Y)"
+fi
+
+nmi="$(read_sys /proc/sys/kernel/nmi_watchdog)"
+if [[ "$nmi" == "0" ]]; then
+    ok "kernel.nmi_watchdog = 0"
+else
+    fail "kernel.nmi_watchdog = '${nmi}' (expected 0)"
+fi
+
+dirty_wb="$(read_sys /proc/sys/vm/dirty_writeback_centisecs)"
+if [[ -n "$dirty_wb" && "$dirty_wb" -ge 1500 ]]; then
+    ok "vm.dirty_writeback_centisecs = ${dirty_wb}"
+else
+    warn "vm.dirty_writeback_centisecs = '${dirty_wb}' (expected >= 1500)"
+fi
+
+echo ""
+echo "2. CPU scaling (amd-pstate-epp)"
+pstate="$(read_sys /sys/devices/system/cpu/amd_pstate/status)"
+driver="$(read_sys /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver)"
+gov="$(read_sys /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)"
+epp="$(read_sys /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference)"
+min_khz="$(read_sys /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq)"
+
+[[ "$pstate" == "active" ]] && ok "amd_pstate status = active" || fail "amd_pstate status = '${pstate}' (expected active)"
+[[ "$driver" == "amd-pstate-epp" ]] && ok "scaling_driver = amd-pstate-epp" || fail "scaling_driver = '${driver}' (expected amd-pstate-epp)"
+if [[ -n "$min_khz" && "$min_khz" -le 700000 ]]; then
+    ok "scaling_min_freq = $((min_khz / 1000)) MHz"
+else
+    fail "scaling_min_freq = ${min_khz} kHz (expected ~609 MHz)"
+fi
+if [[ -n "$epp" ]]; then
+    ok "governor = ${gov}, EPP = ${epp}"
+else
+    fail "energy_performance_preference missing"
+fi
+
+echo ""
+echo "3. power-profiles-daemon & amdgpu"
+ppd_profile=""
+if command -v powerprofilesctl >/dev/null 2>&1; then
+    ppd_list="$(powerprofilesctl list 2>/dev/null || true)"
+    ppd_profile="$(powerprofilesctl get 2>/dev/null || true)"
+    if [[ -n "$ppd_list" ]]; then
+        if grep -q "CpuDriver:.*amd_pstate" <<< "$ppd_list"; then
+            ok "PPD CpuDriver = amd_pstate (active profile: ${ppd_profile})"
+        else
+            fail "PPD CpuDriver missing amd_pstate!"
+        fi
+        if powerprofilesctl list-actions 2>/dev/null | awk '/Name: amdgpu_dpm/{f=1} f && /Enabled:/{print $2; exit}' | grep -qi "true"; then
+            ok "PPD action amdgpu_dpm = Enabled"
+        else
+            fail "PPD action amdgpu_dpm is NOT enabled"
+        fi
+    else
+        warn "Could not query powerprofilesctl (D-Bus unavailable in this shell)"
+    fi
+fi
+
+dpm_lvl="$(read_sys /sys/class/drm/card1/device/power_dpm_force_performance_level)"
+if [[ "$ppd_profile" == "power-saver" ]]; then
+    [[ "$dpm_lvl" == "low" ]] && ok "amdgpu DPM level = low (matches power-saver)" || fail "amdgpu DPM level = '${dpm_lvl}' (expected low in power-saver)"
+else
+    ok "amdgpu DPM level = ${dpm_lvl} (profile: ${ppd_profile:-unknown})"
+fi
+
+echo ""
+echo "4. Installed automation (config, scripts, systemd, udev, sysctl)"
+for f in \
+    "${SYSCONFDIR}/zenpower.conf" \
+    "${BINDIR}/zenpower-tuner" \
+    "${BINDIR}/zenpower-watch" \
+    "${BINDIR}/z13-rgb" \
+    "${SYSTEMD_UNITDIR}/zenpower-tuner.service" \
+    "${SYSTEMD_UNITDIR}/zenpower-watch.service" \
+    "${UDEV_DIR}/rules.d/99-zenpower.rules" \
+    "${UDEV_DIR}/hwdb.d/71-touchpad-z13.hwdb" \
+    "${SYSCTL_DIR}/99-zenpower.conf"; do
+    if [[ -e "$f" ]]; then
+        ok "Installed: $f"
+    else
+        fail "Missing: $f"
+    fi
+done
+
+if systemctl is-enabled --quiet zenpower-tuner.service 2>/dev/null; then
+    ok "zenpower-tuner.service enabled"
+elif [[ -L /etc/systemd/system/multi-user.target.wants/zenpower-tuner.service ]]; then
+    ok "zenpower-tuner.service enabled (symlink present)"
+else
+    fail "zenpower-tuner.service not enabled (run: sudo systemctl enable zenpower-tuner.service)"
+fi
+
+if systemctl is-active --quiet zenpower-watch.service 2>/dev/null; then
+    ok "zenpower-watch.service active (watching GNOME power profile switches)"
+else
+    warn "zenpower-watch.service not active (run: sudo systemctl enable --now zenpower-watch.service)"
+fi
+
+echo ""
+echo "5. SMU power limits & live draw (${mode})"
+if [[ -r /sys/kernel/ryzen_smu_drv/pm_table ]]; then
+    read -r stapm_lim fast_lim slow_lim ppt_now < <(python3 -c '
+import struct
+d = open("/sys/kernel/ryzen_smu_drv/pm_table", "rb").read(24)
+v = struct.unpack("<6f", d)
+print(f"{v[0]:.0f} {v[2]:.0f} {v[4]:.0f} {v[3]:.2f}")
+')
+    if [[ "$ac_online" == "0" ]]; then
+        if (( stapm_lim <= 25 && slow_lim <= 20 )); then
+            ok "Battery SMU limits capped: STAPM=${stapm_lim}W Fast=${fast_lim}W Slow=${slow_lim}W (now ${ppt_now}W)"
+        else
+            fail "Battery SMU limits NOT capped: STAPM=${stapm_lim}W Fast=${fast_lim}W Slow=${slow_lim}W (expected <=25/25/20W)"
+        fi
+        bat_uw="$(read_sys /sys/class/power_supply/BAT0/power_now)"
+        if [[ -n "$bat_uw" ]]; then
+            bat_w="$(awk -v u="$bat_uw" 'BEGIN{printf "%.2f", u/1e6}')"
+            if awk -v u="$bat_uw" 'BEGIN{exit !(u <= 14000000)}'; then
+                ok "Battery draw = ${bat_w} W (healthy)"
+            else
+                warn "Battery draw = ${bat_w} W (elevated — check active apps/brightness)"
+            fi
+        fi
+    elif [[ "$ac_online" == "1" ]]; then
+        if (( stapm_lim >= 40 )); then
+            ok "AC SMU limits restored: STAPM=${stapm_lim}W Fast=${fast_lim}W Slow=${slow_lim}W (now ${ppt_now}W)"
+        else
+            fail "AC SMU limits stuck low: STAPM=${stapm_lim}W Fast=${fast_lim}W Slow=${slow_lim}W (expected >=40W)"
+        fi
+    fi
+else
+    warn "/sys/kernel/ryzen_smu_drv/pm_table not readable (ryzen_smu loaded?)"
+fi
+
+echo ""
+echo "=== Summary: ${PASS} passed, ${WARN} warnings, ${FAIL} failed ==="
+echo ""
+if [[ -x "${BINDIR}/zenpower-mon" ]]; then
+    "${BINDIR}/zenpower-mon" --once
+elif command -v zenpower-mon >/dev/null 2>&1; then
+    zenpower-mon --once
+fi
+
+exit $(( FAIL > 0 ? 1 : 0 ))

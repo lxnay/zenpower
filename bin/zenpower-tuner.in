@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Flag-gated Strix Halo power tuner for ASUS ROG Flow Z13 (GZ302EA).
+# Ties extra powersave tunables to GNOME's "power-saver" profile and reverts cleanly
+# in "balanced" / "performance". Configured via @SYSCONFDIR@/zenpower.conf.
+
+set -euo pipefail
+
+CONF="@SYSCONFDIR@/zenpower.conf"
+BINDIR="@BINDIR@"
+
+# Defaults (overridden by @SYSCONFDIR@/zenpower.conf)
+ENABLE_EXTRA_POWERSAVE=1
+ENABLE_ASPM_SUPERSAVE=1
+ENABLE_PCI_RUNTIME_PM=1
+ENABLE_WIFI_TXPOWER=1
+WIFI_TXPOWER_MBM=1500
+ENABLE_DISABLE_BOOST=1
+ENABLE_PANEL_ABM=1
+PANEL_ABM_LEVEL=3
+ENABLE_SMU_BAT_CAP=1
+BAT_STAPM_MW=15000
+BAT_FAST_MW=20000
+BAT_SLOW_MW=15000
+AC_FALLBACK_STAPM_MW=55000
+AC_FALLBACK_FAST_MW=75000
+AC_FALLBACK_SLOW_MW=55000
+ENABLE_KBD_BL_OFF_BAT=1
+ENABLE_REAR_RGB_OFF=1
+SETTLE_DELAY_SEC=20
+
+# shellcheck source=/dev/null
+[[ -r "$CONF" ]] && source "$CONF"
+
+WIFI_DEV="$(basename "$(ls -d /sys/class/net/wl* 2>/dev/null | head -n1)" 2>/dev/null || echo wlp194s0)"
+PCI_PM_DEVS=(0000:c2:00.0 0000:c3:00.0 0000:c4:00.7)
+
+get_ac_online() {
+    if [[ -r /sys/class/power_supply/AC0/online ]]; then
+        cat /sys/class/power_supply/AC0/online
+    elif [[ -r /sys/class/power_supply/BAT0/status && "$(< /sys/class/power_supply/BAT0/status)" != "Discharging" ]]; then
+        echo 1
+    else
+        echo 0
+    fi
+}
+
+get_profile() {
+    local p=""
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        p="$(powerprofilesctl get 2>/dev/null || true)"
+    fi
+    if [[ -z "$p" && -r /sys/class/platform-profile/platform-profile-1/profile ]]; then
+        case "$(< /sys/class/platform-profile/platform-profile-1/profile)" in
+            quiet|low-power) p="power-saver" ;;
+            performance)     p="performance" ;;
+            *)               p="balanced" ;;
+        esac
+    fi
+    echo "${p:-balanced}"
+}
+
+set_pci_pm() {
+    local mode="$1"
+    for d in "${PCI_PM_DEVS[@]}"; do
+        [[ -w "/sys/bus/pci/devices/${d}/power/control" ]] && echo "$mode" > "/sys/bus/pci/devices/${d}/power/control"
+    done
+}
+
+restore_ac_smu() {
+    if [[ -r /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy && -w /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy ]]; then
+        local cur_policy
+        cur_policy="$(< /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy)"
+        echo "$cur_policy" > /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy || true
+        sleep 1
+    fi
+    if [[ -r /sys/kernel/ryzen_smu_drv/pm_table ]] && command -v ryzenadj >/dev/null 2>&1; then
+        local stapm_w
+        stapm_w="$(python3 -c 'import struct; d=open("/sys/kernel/ryzen_smu_drv/pm_table","rb").read(4); print(int(struct.unpack("<f", d)[0]))' 2>/dev/null || echo 0)"
+        if (( stapm_w > 0 && stapm_w <= 35 )); then
+            echo "zenpower-tuner: STAPM still ${stapm_w}W -> restoring ${AC_FALLBACK_STAPM_MW}/${AC_FALLBACK_FAST_MW}/${AC_FALLBACK_SLOW_MW} mW"
+            ryzenadj \
+                --stapm-limit="${AC_FALLBACK_STAPM_MW}" \
+                --fast-limit="${AC_FALLBACK_FAST_MW}" \
+                --slow-limit="${AC_FALLBACK_SLOW_MW}" >/dev/null
+        fi
+    fi
+}
+
+apply_once() {
+    local pass="$1"
+    local ac_online profile want_extra
+    ac_online="$(get_ac_online)"
+    profile="$(get_profile)"
+
+    want_extra=0
+    if [[ "$profile" == "power-saver" && "${ENABLE_EXTRA_POWERSAVE}" == "1" ]]; then
+        want_extra=1
+    fi
+
+    echo "zenpower-tuner[${pass}]: ac=${ac_online} profile=${profile} extra_powersave=${want_extra}"
+
+    # 1. Rear RGB LEDs (0B05:18C6)
+    if [[ "${ENABLE_REAR_RGB_OFF}" == "1" && -x "${BINDIR}/z13-rgb" ]]; then
+        "${BINDIR}/z13-rgb" off || true
+    fi
+
+    # 2. PCIe ASPM
+    if [[ -w /sys/module/pcie_aspm/parameters/policy ]]; then
+        if (( want_extra == 1 )) && [[ "${ENABLE_ASPM_SUPERSAVE}" == "1" ]]; then
+            echo powersupersave > /sys/module/pcie_aspm/parameters/policy
+        else
+            echo default > /sys/module/pcie_aspm/parameters/policy
+        fi
+    fi
+
+    # 3. PCI Runtime PM (Wi-Fi, NVMe, Sensor Hub)
+    if (( want_extra == 1 )) && [[ "${ENABLE_PCI_RUNTIME_PM}" == "1" ]]; then
+        set_pci_pm auto
+    else
+        set_pci_pm on
+    fi
+
+    # 4. Wi-Fi TX power
+    if [[ -d "/sys/class/net/${WIFI_DEV}" ]] && command -v iw >/dev/null 2>&1; then
+        if (( want_extra == 1 )) && [[ "${ENABLE_WIFI_TXPOWER}" == "1" ]]; then
+            iw dev "$WIFI_DEV" set txpower fixed "${WIFI_TXPOWER_MBM}" 2>/dev/null || true
+        else
+            iw dev "$WIFI_DEV" set txpower auto 2>/dev/null || true
+        fi
+    fi
+
+    # 5. CPU turbo boost
+    if [[ -w /sys/devices/system/cpu/cpufreq/boost ]]; then
+        if (( want_extra == 1 )) && [[ "${ENABLE_DISABLE_BOOST}" == "1" ]]; then
+            echo 0 > /sys/devices/system/cpu/cpufreq/boost
+        else
+            echo 1 > /sys/devices/system/cpu/cpufreq/boost
+        fi
+    fi
+
+    # 6. AMD Panel ABM (panel_power_savings)
+    if [[ -w /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings ]]; then
+        if (( want_extra == 1 )) && [[ "${ENABLE_PANEL_ABM}" == "1" ]]; then
+            echo "${PANEL_ABM_LEVEL}" > /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null || true
+        else
+            echo 0 > /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null || true
+        fi
+    fi
+
+    # 7. SMU power limits & keyboard backlight (battery vs AC)
+    if [[ "$ac_online" == "0" ]]; then
+        if [[ "${ENABLE_SMU_BAT_CAP}" == "1" && "$profile" == "power-saver" ]] && command -v ryzenadj >/dev/null 2>&1; then
+            ryzenadj \
+                --stapm-limit="${BAT_STAPM_MW}" \
+                --fast-limit="${BAT_FAST_MW}" \
+                --slow-limit="${BAT_SLOW_MW}" >/dev/null
+            echo "zenpower-tuner[${pass}]: Battery SMU capped (${BAT_STAPM_MW}/${BAT_FAST_MW}/${BAT_SLOW_MW} mW)"
+        elif [[ "$profile" != "power-saver" ]]; then
+            if [[ -r /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy && -w /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy ]]; then
+                cat /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy > /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy || true
+            fi
+        fi
+
+        if [[ "$pass" == "now" && "${ENABLE_KBD_BL_OFF_BAT}" == "1" && -w /sys/class/leds/asus::kbd_backlight/brightness ]]; then
+            echo 0 > /sys/class/leds/asus::kbd_backlight/brightness
+        fi
+    else
+        restore_ac_smu
+    fi
+}
+
+case "${1:-}" in
+    --set)
+        kv="${2:-}"
+        if [[ "$kv" != *=* ]]; then
+            echo "Usage: sudo $0 --set KEY=VALUE" >&2
+            exit 1
+        fi
+        key="${kv%%=*}"
+        val="${kv#*=}"
+        if [[ ! -w "$CONF" ]]; then
+            echo "Cannot write ${CONF} — run with sudo." >&2
+            exit 1
+        fi
+        if grep -qE "^${key}=" "$CONF"; then
+            sed -i "s|^${key}=.*|${key}=${val}|" "$CONF"
+        else
+            echo "${key}=${val}" >> "$CONF"
+        fi
+        echo "Updated ${CONF}: ${key}=${val}"
+        # shellcheck source=/dev/null
+        source "$CONF"
+        apply_once "now"
+        ;;
+    --status)
+        echo "=== Config (${CONF}) ==="
+        grep -E '^[A-Z0-9_]+=' "$CONF" 2>/dev/null || echo "(no ${CONF}, using built-in defaults)"
+        echo ""
+        echo "=== Live state ==="
+        echo "ac_online=$(get_ac_online)  profile=$(get_profile)"
+        echo "aspm=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null)"
+        echo "boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)  abm=$(cat /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null)"
+        for d in "${PCI_PM_DEVS[@]}"; do
+            echo "pci ${d}: ctrl=$(cat "/sys/bus/pci/devices/${d}/power/control" 2>/dev/null) status=$(cat "/sys/bus/pci/devices/${d}/power/runtime_status" 2>/dev/null)"
+        done
+        iw dev "$WIFI_DEV" info 2>/dev/null | grep txpower || true
+        ;;
+    --no-delay)
+        apply_once "now"
+        ;;
+    --settle|"")
+        sleep 2
+        apply_once "now"
+        if (( SETTLE_DELAY_SEC > 2 )); then
+            sleep $(( SETTLE_DELAY_SEC - 2 ))
+            apply_once "settle-${SETTLE_DELAY_SEC}s"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 [--settle | --no-delay | --set KEY=VAL | --status]" >&2
+        exit 1
+        ;;
+esac

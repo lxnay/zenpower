@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Control the rear display window RGB LEDs (0B05:18C6) on ASUS ROG Flow Z13 (GZ302EA)."""
+
+import argparse
+import fcntl
+import glob
+import os
+import sys
+
+# Linux HIDIOCSFEATURE(len): _IOC(_IOC_WRITE|_IOC_READ, 'H', 0x06, len)
+def hidiocsfeature(length):
+    return (3 << 30) | (length << 16) | (ord("H") << 8) | 0x06
+
+
+def find_rear_rgb_hidraw():
+    """Find /dev/hidraw* for ASUS 0B05:18C6 input0 (Aura report IDs 0x5A / 0x5D)."""
+    for path in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        uevent = os.path.join(path, "device", "uevent")
+        try:
+            text = open(uevent).read()
+        except OSError:
+            continue
+        if "00000B05:000018C6" in text.upper() and "input0" in text:
+            return "/dev/" + os.path.basename(path)
+    return None
+
+
+def send_feature(fd, payload, size=64):
+    buf = bytearray(payload)
+    if len(buf) < size:
+        buf.extend(b"\x00" * (size - len(buf)))
+    fcntl.ioctl(fd, hidiocsfeature(size), buf)
+
+
+def set_rear_rgb(dev, brightness, r=0, g=0, b=0):
+    fd = os.open(dev, os.O_RDWR)
+    try:
+        # 1. ASUS Aura HID init handshake
+        send_feature(fd, b"\x5dASUS Tech.Inc.")
+        # 2. Set brightness (0..3) on both 0x5A and 0x5D feature reports
+        send_feature(fd, [0x5A, 0xBA, 0xC5, 0xC4, brightness])
+        send_feature(fd, [0x5D, 0xBA, 0xC5, 0xC4, brightness])
+        # 3. Set static mode (0x00) with RGB color, then commit (0xB5) and apply (0xB4)
+        send_feature(fd, [0x5D, 0xB3, 0x00, 0x00, r, g, b, 0xE1, 0x00, 0x00, 0x00, 0x00, 0x00])
+        send_feature(fd, [0x5D, 0xB5, 0x00, 0x00, 0x00])
+        send_feature(fd, [0x5D, 0xB4])
+    finally:
+        os.close(fd)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Control ROG Flow Z13 rear RGB LEDs (0B05:18C6)")
+    ap.add_argument("action", choices=["off", "on"], help="Turn rear RGB off or on")
+    ap.add_argument("-b", "--brightness", type=int, choices=[0, 1, 2, 3], default=None,
+                    help="Brightness 0..3 (default: 0 for off, 1 for on)")
+    ap.add_argument("-c", "--color", default="ffffff", help="Hex RGB color for 'on' (default: ffffff)")
+    args = ap.parse_args()
+
+    dev = find_rear_rgb_hidraw()
+    if not dev:
+        print("Error: ASUS rear RGB controller (0B05:18C6 input0) not found.", file=sys.stderr)
+        sys.exit(1)
+
+    if args.action == "off":
+        br, r, g, b = 0, 0, 0, 0
+    else:
+        br = 1 if args.brightness is None else args.brightness
+        c = args.color.lstrip("#")
+        if len(c) != 6:
+            print("Error: --color must be 6 hex digits (e.g. 00ffff)", file=sys.stderr)
+            sys.exit(1)
+        r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+    try:
+        set_rear_rgb(dev, br, r, g, b)
+    except PermissionError:
+        print(f"Permission denied opening {dev} — run with sudo.", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"{dev}: rear RGB -> {args.action} (brightness={br}, rgb=#{r:02x}{g:02x}{b:02x})")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,5 @@
+# ASUS ROG Flow Z13 (GZ302EA) detachable USB folio touchpad
+# Overrides systemd's 65-integration.rules (which tags removable USB ports as external)
+# so libinput pairs it with the keyboard and enables Disable-While-Typing (DWT).
+touchpad:usb:v0b05p1a30:*
+ ID_INPUT_TOUCHPAD_INTEGRATION=internal

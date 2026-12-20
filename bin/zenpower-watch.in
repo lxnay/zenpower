@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Lightweight zero-CPU D-Bus watcher for GNOME power-profiles-daemon profile switches.
+# Immediately invokes @BINDIR@/zenpower-tuner whenever ActiveProfile changes.
+
+set -euo pipefail
+
+echo "zenpower-watch: Monitoring org.freedesktop.UPower.PowerProfiles ActiveProfile..."
+
+stdbuf -oL gdbus monitor --system \
+    --dest org.freedesktop.UPower.PowerProfiles \
+    --object-path /org/freedesktop/UPower/PowerProfiles \
+| while IFS= read -r line; do
+    if [[ "$line" == *"ActiveProfile"* ]]; then
+        echo "zenpower-watch: Detected profile change -> invoking zenpower-tuner"
+        sleep 1
+        "@BINDIR@/zenpower-tuner" --no-delay || true
+    fi
+done

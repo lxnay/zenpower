@@ -1,0 +1,10 @@
+[Unit]
+Description=ZenPower Strix Halo AC/Battery SMU Tuner
+After=multi-user.target power-profiles-daemon.service suspend.target hibernate.target hybrid-sleep.target
+
+[Service]
+Type=oneshot
+ExecStart=@BINDIR@/zenpower-tuner --settle
+
+[Install]
+WantedBy=multi-user.target suspend.target hibernate.target hybrid-sleep.target

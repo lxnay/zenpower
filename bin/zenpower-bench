@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Temporary, 100% runtime-only (non-persistent) power savings A/B tester for ROG Flow Z13.
+# Reverts completely on `--revert` or reboot. Touches ZERO permanent config files.
+#
+# Usage:
+#   sudo ./test_extra_savings.sh --step [--no-bt]   # Apply one tweak at a time & print W table
+#   sudo ./test_extra_savings.sh --apply [--no-bt]  # Apply all tweaks at once for live testing
+#   sudo ./test_extra_savings.sh --revert           # Revert everything back to defaults
+
+set -euo pipefail
+
+if [[ "${EUID}" -ne 0 ]]; then
+    echo "Run with sudo: sudo $0 [--step | --apply | --revert] [--no-bt]" >&2
+    exit 1
+fi
+
+MODE="${1:-}"
+NO_BT=0
+for arg in "$@"; do
+    [[ "$arg" == "--no-bt" ]] && NO_BT=1
+done
+
+WIFI_DEV="$(basename "$(ls -d /sys/class/net/wl* 2>/dev/null | head -n1)" 2>/dev/null || echo wlp194s0)"
+APU_HWMON="$(grep -l '^amdgpu$' /sys/class/hwmon/hwmon*/name 2>/dev/null | head -n1 | xargs -r dirname)"
+
+measure() {
+    local label="$1"
+    local settle="${2:-4}"
+    sleep "$settle"
+    python3 - "$label" "$APU_HWMON" <<'PY'
+import sys, time
+label, hw = sys.argv[1], sys.argv[2]
+bs, as_ = [], []
+for _ in range(5):
+    b = int(open("/sys/class/power_supply/BAT0/power_now").read().strip()) / 1e6
+    a = int(open(f"{hw}/power1_average").read().strip()) / 1e6 if hw else 0.0
+    bs.append(b); as_.append(a)
+    time.sleep(1)
+bm, am = sum(bs)/len(bs), sum(as_)/len(as_)
+print(f"  {label:<34s}  BAT0={bm:5.2f} W   APU={am:5.2f} W   Platform={bm-am:5.2f} W")
+PY
+}
+
+apply_aspm()    { echo powersupersave > /sys/module/pcie_aspm/parameters/policy; }
+apply_pci_pm()  {
+    for d in 0000:c2:00.0 0000:c3:00.0 0000:c4:00.7; do
+        [[ -w "/sys/bus/pci/devices/${d}/power/control" ]] && echo auto > "/sys/bus/pci/devices/${d}/power/control"
+    done
+}
+apply_wifi_tx() { iw dev "$WIFI_DEV" set txpower fixed 1500 2>/dev/null || true; }
+apply_noboost() { echo 0 > /sys/devices/system/cpu/cpufreq/boost; }
+apply_abm()     { echo 3 > /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null || true; }
+apply_smu10w()  { ryzenadj --stapm-limit=10000 --fast-limit=12000 --slow-limit=10000 >/dev/null 2>&1 || true; }
+apply_nobt()    { rfkill block bluetooth 2>/dev/null || true; }
+
+revert_all() {
+    echo "Reverting all runtime test tweaks..."
+    echo default > /sys/module/pcie_aspm/parameters/policy
+    for d in 0000:c2:00.0 0000:c3:00.0 0000:c4:00.7; do
+        [[ -w "/sys/bus/pci/devices/${d}/power/control" ]] && echo on > "/sys/bus/pci/devices/${d}/power/control"
+    done
+    iw dev "$WIFI_DEV" set txpower auto 2>/dev/null || true
+    echo 1 > /sys/devices/system/cpu/cpufreq/boost
+    echo 0 > /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null || true
+    ryzenadj --stapm-limit=15000 --fast-limit=20000 --slow-limit=15000 >/dev/null 2>&1 || true
+    rfkill unblock bluetooth 2>/dev/null || true
+    echo "Reverted cleanly."
+}
+
+case "$MODE" in
+    --step)
+        echo "=== Step-by-step runtime power test (keep screen still while measuring) ==="
+        measure "0. Baseline (current)" 2
+        apply_aspm;    measure "1. + PCIe ASPM powersupersave" 4
+        apply_pci_pm;  measure "2. + PCI PM auto (WiFi/NVMe/SFH)" 4
+        apply_wifi_tx; measure "3. + Wi-Fi TX power 15 dBm" 4
+        apply_noboost; measure "4. + CPU boost OFF" 4
+        apply_abm;     measure "5. + Panel ABM level 3" 4
+        apply_smu10w;  measure "6. + SMU cap 10/12/10 W" 4
+        if (( NO_BT == 1 )); then
+            apply_nobt; measure "7. + Bluetooth soft-blocked" 4
+        fi
+        echo ""
+        echo "Tweaks are currently ACTIVE in RAM only (lost on reboot)."
+        echo "Run 'sudo $0 --revert' anytime to restore defaults immediately."
+        ;;
+    --apply)
+        echo "Applying all runtime-only tweaks (non-persistent)..."
+        apply_aspm
+        apply_pci_pm
+        apply_wifi_tx
+        apply_noboost
+        apply_abm
+        apply_smu10w
+        (( NO_BT == 1 )) && apply_nobt
+        measure "All extra tweaks active" 4
+        echo "Run 'sudo $0 --revert' to undo, or reboot."
+        ;;
+    --revert)
+        revert_all
+        measure "After revert" 3
+        ;;
+    *)
+        echo "Usage: sudo $0 [--step | --apply | --revert] [--no-bt]"
+        exit 1
+        ;;
+esac

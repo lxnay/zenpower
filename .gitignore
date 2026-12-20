@@ -1,0 +1,5 @@
+build/
+__pycache__/
+*.py[cod]
+*.csv
+powertop_report.html
