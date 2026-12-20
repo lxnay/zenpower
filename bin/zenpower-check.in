@@ -9,7 +9,6 @@ DATADIR="@DATADIR@"
 SYSCONFDIR="@SYSCONFDIR@"
 SYSTEMD_UNITDIR="@SYSTEMD_UNITDIR@"
 UDEV_DIR="@UDEV_DIR@"
-SYSCTL_DIR="@SYSCTL_DIR@"
 
 PASS=0
 WARN=0
@@ -131,7 +130,7 @@ else
 fi
 
 echo ""
-echo "4. Installed automation (config, scripts, systemd, udev, sysctl)"
+echo "4. Installed automation (config, scripts, systemd, udev)"
 for f in \
     "${SYSCONFDIR}/zenpower.conf" \
     "${DATADIR}/zenpower/zenpower-hw.sh" \
@@ -142,8 +141,7 @@ for f in \
     "${SYSTEMD_UNITDIR}/zenpower-tuner.service" \
     "${SYSTEMD_UNITDIR}/zenpower-watch.service" \
     "${UDEV_DIR}/rules.d/99-zenpower.rules" \
-    "${UDEV_DIR}/hwdb.d/71-touchpad-z13.hwdb" \
-    "${SYSCTL_DIR}/99-zenpower.conf"; do
+    "${UDEV_DIR}/hwdb.d/71-touchpad-z13.hwdb"; do
     if [[ -e "$f" ]]; then
         ok "Installed: $f"
     else

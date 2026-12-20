@@ -29,6 +29,9 @@ AC_FALLBACK_FAST_MW=""
 AC_FALLBACK_SLOW_MW=""
 ENABLE_KBD_BL_OFF_BAT=1
 ENABLE_REAR_RGB_OFF=1
+ENABLE_SYSCTL_TUNING=1
+DIRTY_WRITEBACK_CENTISECS=1500
+DISABLE_NMI_WATCHDOG=1
 SETTLE_DELAY_SEC=20
 
 load_config_and_profile() {
@@ -135,6 +138,16 @@ apply_once() {
     fi
 
     echo "zenpower-tuner[${pass}]: hw=${PROFILE_ID} ac=${ac_online} profile=${profile} extra_powersave=${want_extra}"
+
+    # 0. Kernel sysctl tuning (DMI-gated — zero effect on unsupported hardware)
+    if [[ "${ENABLE_SYSCTL_TUNING}" == "1" ]]; then
+        if [[ -n "${DIRTY_WRITEBACK_CENTISECS}" && -w /proc/sys/vm/dirty_writeback_centisecs ]]; then
+            echo "${DIRTY_WRITEBACK_CENTISECS}" > /proc/sys/vm/dirty_writeback_centisecs || true
+        fi
+        if [[ "${DISABLE_NMI_WATCHDOG}" == "1" && -w /proc/sys/kernel/nmi_watchdog ]]; then
+            echo 0 > /proc/sys/kernel/nmi_watchdog || true
+        fi
+    fi
 
     # 1. Rear RGB LEDs (only on hardware profiles with the Z13 0B05:18C6 controller)
     if [[ "${PROFILE_HAS_Z13_REAR_RGB:-0}" == "1" && "${ENABLE_REAR_RGB_OFF}" == "1" && -x "${BINDIR}/z13-rgb" ]]; then

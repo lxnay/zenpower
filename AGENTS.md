@@ -17,7 +17,7 @@ Hardware-specific identifiers baked into this repo:
 
 ## Repository Layout & Build Model
 
-* `*.in` files (`bin/zenpower-tuner.in`, `bin/zenpower-watch.in`, `bin/zenpower-check.in`, `lib/zenpower-hw.sh.in`, `systemd/*.service.in`) are templated with `@PREFIX@`, `@BINDIR@`, `@DATADIR@`, `@SYSCONFDIR@`, `@SYSTEMD_UNITDIR@`, `@UDEV_DIR@`, `@SYSCTL_DIR@`.
+* `*.in` files (`bin/zenpower-tuner.in`, `bin/zenpower-watch.in`, `bin/zenpower-check.in`, `lib/zenpower-hw.sh.in`, `systemd/*.service.in`) are templated with `@PREFIX@`, `@BINDIR@`, `@DATADIR@`, `@SYSCONFDIR@`, `@SYSTEMD_UNITDIR@`, `@UDEV_DIR@`.
 * Hardware profiles live in `profiles/*.conf` (installed to `@DATADIR@/zenpower/profiles.d/`; local overrides in `@SYSCONFDIR@/zenpower/profiles.d/` take precedence) and are matched via DMI (`sys_vendor`, `product_name`, `board_name`) in `lib/zenpower-hw.sh.in`.
 * **Safe on unsupported hardware:** When no profile matches (and `FORCE_PROFILE` is unset), both `zenpower-tuner` and `zenpower-watch` must exit `0` without modifying system state, and `zenpower-watch.service` uses `Restart=on-failure` so it stays cleanly stopped with zero overhead on non-matching hardware.
 * `Makefile` renders templates into `build/` via `sed` and tracks build variables in `build/.build-vars` so switching `PREFIX` (e.g. `/usr/local` vs `/usr`) automatically regenerates outputs.
@@ -36,7 +36,7 @@ make PREFIX=/usr DESTDIR=/tmp/zenpower-stage install
 ```
 Confirm:
 1. `make check` passes (`bash -n`, `python3` `py_compile`, and zero leftover `@...@` tokens in `build/`).
-2. Staged `/usr` install places binaries in `/usr/bin`, units in `/usr/lib/systemd/system`, udev files in `/usr/lib/udev/{rules.d,hwdb.d}`, sysctl in `/usr/lib/sysctl.d`, and config in `/etc/zenpower.conf`.
+2. Staged `/usr` install places binaries in `/usr/bin`, shared profile helpers in `/usr/share/zenpower`, units in `/usr/lib/systemd/system`, udev files in `/usr/lib/udev/{rules.d,hwdb.d}`, and config in `/etc/zenpower.conf` (zero global `/usr/lib/sysctl.d` drop-ins).
 3. Clean up `/tmp/zenpower-stage` and `build/` (or leave `build/` ignored via `.gitignore`).
 
 ## Key Behavioral Invariants

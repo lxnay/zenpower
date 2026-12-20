@@ -7,7 +7,6 @@
 #   SYSCONFDIR      Configuration dir (default: /etc)
 #   SYSTEMD_UNITDIR systemd system unit dir (auto: /usr/lib/systemd/system if PREFIX=/usr, else /etc/systemd/system)
 #   UDEV_DIR        udev base dir containing rules.d & hwdb.d (auto: /usr/lib/udev if PREFIX=/usr, else /etc/udev)
-#   SYSCTL_DIR      sysctl.d dir (auto: /usr/lib/sysctl.d if PREFIX=/usr, else /etc/sysctl.d)
 #   DESTDIR         Staging root for packaging (e.g. Gentoo ebuild ${D})
 #   FORCE_CONF      Set to 1 to overwrite an existing $(SYSCONFDIR)/zenpower.conf on install
 
@@ -22,16 +21,14 @@ PURGE_CONF      ?= 0
 ifeq ($(PREFIX),/usr)
 SYSTEMD_UNITDIR ?= /usr/lib/systemd/system
 UDEV_DIR        ?= /usr/lib/udev
-SYSCTL_DIR      ?= /usr/lib/sysctl.d
 else
 SYSTEMD_UNITDIR ?= $(SYSCONFDIR)/systemd/system
 UDEV_DIR        ?= $(SYSCONFDIR)/udev
-SYSCTL_DIR      ?= $(SYSCONFDIR)/sysctl.d
 endif
 
 BUILDDIR        := build
 INSTALL         := install
-BUILD_VARS      := $(PREFIX)|$(BINDIR)|$(DATADIR)|$(SYSCONFDIR)|$(SYSTEMD_UNITDIR)|$(UDEV_DIR)|$(SYSCTL_DIR)
+BUILD_VARS      := $(PREFIX)|$(BINDIR)|$(DATADIR)|$(SYSCONFDIR)|$(SYSTEMD_UNITDIR)|$(UDEV_DIR)
 VARS_STAMP      := $(BUILDDIR)/.build-vars
 
 SED_SUBST = sed \
@@ -40,8 +37,7 @@ SED_SUBST = sed \
 	-e 's|@DATADIR@|$(DATADIR)|g' \
 	-e 's|@SYSCONFDIR@|$(SYSCONFDIR)|g' \
 	-e 's|@SYSTEMD_UNITDIR@|$(SYSTEMD_UNITDIR)|g' \
-	-e 's|@UDEV_DIR@|$(UDEV_DIR)|g' \
-	-e 's|@SYSCTL_DIR@|$(SYSCTL_DIR)|g'
+	-e 's|@UDEV_DIR@|$(UDEV_DIR)|g'
 
 BUILT_BINS := \
 	$(BUILDDIR)/zenpower-tuner \
@@ -108,8 +104,7 @@ install: all
 		$(DESTDIR)$(SYSCONFDIR)/zenpower/profiles.d \
 		$(DESTDIR)$(SYSTEMD_UNITDIR) \
 		$(DESTDIR)$(UDEV_DIR)/rules.d \
-		$(DESTDIR)$(UDEV_DIR)/hwdb.d \
-		$(DESTDIR)$(SYSCTL_DIR)
+		$(DESTDIR)$(UDEV_DIR)/hwdb.d
 
 	$(INSTALL) -m 0755 $(BUILT_BINS) $(STATIC_BINS) $(DESTDIR)$(BINDIR)/
 	$(INSTALL) -m 0644 $(BUILT_LIBS) $(DESTDIR)$(DATADIR)/zenpower/
@@ -121,7 +116,6 @@ install: all
 		echo "Preserving existing $(DESTDIR)$(SYSCONFDIR)/zenpower.conf (use FORCE_CONF=1 to overwrite)"; \
 	fi
 
-	$(INSTALL) -m 0644 etc/sysctl.d/99-zenpower.conf $(DESTDIR)$(SYSCTL_DIR)/99-zenpower.conf
 	$(INSTALL) -m 0644 $(BUILT_UNITS) $(DESTDIR)$(SYSTEMD_UNITDIR)/
 	$(INSTALL) -m 0644 udev/rules.d/99-zenpower.rules $(DESTDIR)$(UDEV_DIR)/rules.d/99-zenpower.rules
 	$(INSTALL) -m 0644 udev/hwdb.d/71-touchpad-z13.hwdb $(DESTDIR)$(UDEV_DIR)/hwdb.d/71-touchpad-z13.hwdb
@@ -130,7 +124,6 @@ activate:
 	@if [ -n "$(DESTDIR)" ]; then \
 		echo "Skipping live activation because DESTDIR is set."; \
 	else \
-		sysctl --system; \
 		systemctl daemon-reload; \
 		systemctl enable zenpower-tuner.service; \
 		systemctl enable --now zenpower-watch.service; \
@@ -153,8 +146,7 @@ uninstall:
 		$(DESTDIR)$(SYSTEMD_UNITDIR)/zenpower-tuner.service \
 		$(DESTDIR)$(SYSTEMD_UNITDIR)/zenpower-watch.service \
 		$(DESTDIR)$(UDEV_DIR)/rules.d/99-zenpower.rules \
-		$(DESTDIR)$(UDEV_DIR)/hwdb.d/71-touchpad-z13.hwdb \
-		$(DESTDIR)$(SYSCTL_DIR)/99-zenpower.conf
+		$(DESTDIR)$(UDEV_DIR)/hwdb.d/71-touchpad-z13.hwdb
 	rm -rf $(DESTDIR)$(DATADIR)/zenpower/profiles.d
 	@if [ "$(PURGE_CONF)" = "1" ]; then \
 		rm -f $(DESTDIR)$(SYSCONFDIR)/zenpower.conf; \

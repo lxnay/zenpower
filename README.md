@@ -31,8 +31,7 @@ zenpower/
 │   ├── zenpower-bench              # Non-persistent step-by-step A/B power savings benchmark
 │   └── z13-rgb                     # USB HID controller for rear window RGB LEDs (0B05:18C6)
 ├── etc/
-│   ├── zenpower.conf               # Feature flag configuration (/etc/zenpower.conf)
-│   └── sysctl.d/99-zenpower.conf   # Dirty writeback batching & NMI watchdog off
+│   └── zenpower.conf               # Feature flag configuration (/etc/zenpower.conf)
 ├── lib/
 │   └── zenpower-hw.sh.in           # Shared DMI hardware profile loader
 ├── profiles/
@@ -181,6 +180,7 @@ Every extra powersave tweak is individually flag-gated in `/etc/zenpower.conf` (
 | `ENABLE_SMU_BAT_CAP` | `1` | Caps battery SMU STAPM/Fast/Slow to `15 / 20 / 15 W` via `ryzenadj` |
 | `ENABLE_KBD_BL_OFF_BAT` | `1` | Turns off folio keyboard backlight on battery |
 | `ENABLE_REAR_RGB_OFF` | `1` | Always turns off rear window RGB (`0B05:18C6`) |
+| `ENABLE_SYSCTL_TUNING` | `1` | Applies `vm.dirty_writeback_centisecs=1500` & `nmi_watchdog=0` (DMI-gated only) |
 | `SETTLE_DELAY_SEC` | `20` | Second-pass settle delay on boot/resume/AC switch to avoid ASUS EC races |
 
 Flip any flag live in one command:
