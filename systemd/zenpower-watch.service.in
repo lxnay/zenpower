@@ -1,6 +1,6 @@
 [Unit]
 Description=ZenPower Power Profile Watcher
-After=power-profiles-daemon.service
+After=multi-user.target power-profiles-daemon.service
 Wants=power-profiles-daemon.service
 
 [Service]
