@@ -9,6 +9,7 @@ set -euo pipefail
 CONF="@SYSCONFDIR@/zenpower.conf"
 BINDIR="@BINDIR@"
 HWLIB="@DATADIR@/zenpower/zenpower-hw.sh"
+LOCK_FILE="/run/zenpower-tuner.lock"
 
 # Defaults (overridden by @SYSCONFDIR@/zenpower.conf, then filled from hardware profile)
 FORCE_PROFILE=""
@@ -223,6 +224,18 @@ apply_once() {
     fi
 }
 
+apply_once_locked() {
+    local pass="$1"
+    if command -v flock >/dev/null 2>&1 && [[ -w /run ]]; then
+        (
+            flock -w 10 9 || true
+            apply_once "$pass"
+        ) 9>"$LOCK_FILE"
+    else
+        apply_once "$pass"
+    fi
+}
+
 case "${1:-}" in
     --set)
         kv="${2:-}"
@@ -243,7 +256,7 @@ case "${1:-}" in
         fi
         echo "Updated ${CONF}: ${key}=${val}"
         if load_config_and_profile; then
-            apply_once "now"
+            apply_once_locked "now"
         else
             echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — config saved, not applied."
         fi
@@ -280,7 +293,7 @@ case "${1:-}" in
             echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — skipping."
             exit 0
         fi
-        apply_once "now"
+        apply_once_locked "now"
         ;;
     --settle|"")
         rc=0
@@ -292,10 +305,17 @@ case "${1:-}" in
             exit 0
         fi
         sleep 2
-        apply_once "now"
+        apply_once_locked "now"
         if (( SETTLE_DELAY_SEC > 2 )); then
+            start_ts=$(date +%s)
             sleep $(( SETTLE_DELAY_SEC - 2 ))
-            apply_once "settle-${SETTLE_DELAY_SEC}s"
+            # If the host suspended mid-settle, CLOCK_MONOTONIC paused while wall clock jumped;
+            # re-run the immediate pass and settle window for the fresh resume.
+            if (( $(date +%s) - start_ts > SETTLE_DELAY_SEC + 5 )); then
+                apply_once_locked "now"
+                sleep $(( SETTLE_DELAY_SEC - 2 ))
+            fi
+            apply_once_locked "settle-${SETTLE_DELAY_SEC}s"
         fi
         ;;
     *)

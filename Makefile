@@ -126,7 +126,7 @@ activate:
 	else \
 		systemctl daemon-reload; \
 		systemctl enable zenpower-tuner.service; \
-		systemctl enable --now zenpower-watch.service; \
+		systemctl enable zenpower-watch.service; \
 		systemctl restart zenpower-watch.service; \
 		$(BINDIR)/zenpower-tuner --no-delay; \
 		systemd-hwdb update; \

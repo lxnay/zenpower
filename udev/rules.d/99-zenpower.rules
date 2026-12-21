@@ -1,2 +1,2 @@
 # Trigger ZenPower SMU tuner whenever AC power is plugged or unplugged
-SUBSYSTEM=="power_supply", KERNEL=="AC0", ACTION=="change", RUN+="/usr/bin/systemctl start --no-block zenpower-tuner.service"
+SUBSYSTEM=="power_supply", KERNEL=="AC0|ADP0|ADP1", ACTION=="change", RUN+="/usr/bin/systemctl restart --no-block zenpower-tuner.service"
