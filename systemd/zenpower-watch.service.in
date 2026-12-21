@@ -1,10 +1,11 @@
 [Unit]
 Description=ZenPower Power Profile Watcher
 After=multi-user.target power-profiles-daemon.service
-Wants=power-profiles-daemon.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
-Type=simple
+Type=exec
 ExecStart=@BINDIR@/zenpower-watch
 Restart=on-failure
 RestartSec=3

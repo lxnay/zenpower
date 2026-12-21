@@ -94,7 +94,9 @@ set_pci_pm() {
     local mode="$1"
     local d
     for d in "${PROFILE_PCI_PM_DEVS[@]}"; do
-        [[ -w "/sys/bus/pci/devices/${d}/power/control" ]] && echo "$mode" > "/sys/bus/pci/devices/${d}/power/control"
+        if [[ -w "/sys/bus/pci/devices/${d}/power/control" ]]; then
+            echo "$mode" > "/sys/bus/pci/devices/${d}/power/control"
+        fi
     done
 }
 
@@ -270,14 +272,22 @@ case "${1:-}" in
         fi
         ;;
     --no-delay)
-        if ! load_config_and_profile; then
+        rc=0
+        load_config_and_profile || rc=$?
+        if (( rc == 1 )); then
+            exit 1
+        elif (( rc != 0 )); then
             echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — skipping."
             exit 0
         fi
         apply_once "now"
         ;;
     --settle|"")
-        if ! load_config_and_profile; then
+        rc=0
+        load_config_and_profile || rc=$?
+        if (( rc == 1 )); then
+            exit 1
+        elif (( rc != 0 )); then
             echo "zenpower-tuner: No matching hardware profile ($(zenpower_dmi_summary)) — skipping."
             exit 0
         fi

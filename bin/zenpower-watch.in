@@ -8,18 +8,22 @@ CONF="@SYSCONFDIR@/zenpower.conf"
 HWLIB="@DATADIR@/zenpower/zenpower-hw.sh"
 
 FORCE_PROFILE=""
-# shellcheck source=/dev/null
-[[ -r "$CONF" ]] && source "$CONF"
-
-if [[ -r "$HWLIB" ]]; then
+if [[ -r "$CONF" ]]; then
     # shellcheck source=/dev/null
-    source "$HWLIB"
-    if ! zenpower_detect_hardware; then
-        echo "zenpower-watch: No matching hardware profile ($(zenpower_dmi_summary)) — exiting cleanly."
-        exit 0
-    fi
-    echo "zenpower-watch: Active for hardware profile '${PROFILE_ID}' (${PROFILE_NAME})"
+    source "$CONF"
 fi
+
+if [[ ! -r "$HWLIB" ]]; then
+    echo "zenpower-watch: Missing hardware helper library ${HWLIB}" >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "$HWLIB"
+if ! zenpower_detect_hardware; then
+    echo "zenpower-watch: No matching hardware profile ($(zenpower_dmi_summary)) — exiting cleanly."
+    exit 0
+fi
+echo "zenpower-watch: Active for hardware profile '${PROFILE_ID}' (${PROFILE_NAME})"
 
 echo "zenpower-watch: Monitoring org.freedesktop.UPower.PowerProfiles ActiveProfile..."
 
@@ -27,7 +31,7 @@ stdbuf -oL gdbus monitor --system \
     --dest org.freedesktop.UPower.PowerProfiles \
     --object-path /org/freedesktop/UPower/PowerProfiles \
 | while IFS= read -r line; do
-    if [[ "$line" == *"ActiveProfile"* ]]; then
+    if [[ "$line" == *"'ActiveProfile': <'"* ]]; then
         echo "zenpower-watch: Detected profile change -> invoking zenpower-tuner"
         sleep 1
         "@BINDIR@/zenpower-tuner" --no-delay || true
