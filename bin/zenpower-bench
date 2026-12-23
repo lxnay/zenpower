@@ -48,7 +48,25 @@ apply_pci_pm()  {
     done
 }
 apply_wifi_tx() { iw dev "$WIFI_DEV" set txpower fixed 1500 2>/dev/null || true; }
-apply_noboost() { echo 0 > /sys/devices/system/cpu/cpufreq/boost; }
+set_boost() {
+    local val="$1" f has_policy=0
+    for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
+        [[ -e "$f" ]] && { has_policy=1; break; }
+    done
+    if (( has_policy == 1 )); then
+        if [[ -r /sys/devices/system/cpu/cpufreq/boost && -w /sys/devices/system/cpu/cpufreq/boost ]] \
+           && [[ "$(< /sys/devices/system/cpu/cpufreq/boost)" != "1" ]]; then
+            echo 1 > /sys/devices/system/cpu/cpufreq/boost || true
+        fi
+        for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
+            [[ -w "$f" ]] && echo "$val" > "$f" || true
+        done
+    elif [[ -w /sys/devices/system/cpu/cpufreq/boost ]]; then
+        echo "$val" > /sys/devices/system/cpu/cpufreq/boost || true
+    fi
+}
+
+apply_noboost() { set_boost 0; }
 apply_abm()     { echo 3 > /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null || true; }
 apply_smu10w()  { ryzenadj --stapm-limit=10000 --fast-limit=12000 --slow-limit=10000 >/dev/null 2>&1 || true; }
 apply_nobt()    { rfkill block bluetooth 2>/dev/null || true; }
@@ -60,7 +78,7 @@ revert_all() {
         [[ -w "/sys/bus/pci/devices/${d}/power/control" ]] && echo on > "/sys/bus/pci/devices/${d}/power/control"
     done
     iw dev "$WIFI_DEV" set txpower auto 2>/dev/null || true
-    echo 1 > /sys/devices/system/cpu/cpufreq/boost
+    set_boost 1
     echo 0 > /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null || true
     ryzenadj --stapm-limit=15000 --fast-limit=20000 --slow-limit=15000 >/dev/null 2>&1 || true
     rfkill unblock bluetooth 2>/dev/null || true

@@ -60,6 +60,7 @@ zenpower/
 | `systemd` + `udev` (`systemctl`, `udevadm`, `systemd-hwdb`) | Services, AC trigger, touchpad hwdb | `sys-apps/systemd` |
 | `glib` (`gdbus`) | `zenpower-watch` (D-Bus profile monitoring) | `dev-libs/glib` |
 | `coreutils` (`stdbuf`, `install`) | `zenpower-watch`, `Makefile` | `sys-apps/coreutils` |
+| `util-linux` (`flock`) | `zenpower-tuner` (run serialization) | `sys-apps/util-linux` |
 | `iw` | `zenpower-tuner`, `zenpower-bench` (Wi-Fi TX power) | `net-wireless/iw` |
 | `procps` / `sysctl` | Sysctl reload (`make activate`) | `sys-process/procps` |
 | `awk`, `sed`, `grep` | Shell scripts & `Makefile` | `sys-apps/gawk`, `sys-apps/sed`, `sys-apps/grep` |

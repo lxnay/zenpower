@@ -101,6 +101,29 @@ set_pci_pm() {
     done
 }
 
+set_cpu_boost() {
+    local val="$1"
+    local f has_policy_boost=0
+    for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
+        [[ -e "$f" ]] || continue
+        has_policy_boost=1
+        break
+    done
+    if (( has_policy_boost == 1 )); then
+        # Never leave global cpufreq/boost=0 on amd-pstate-epp, or power-profiles-daemon
+        # gets EINVAL when writing 1 to per-policy policy*/boost on profile switches.
+        if [[ -r /sys/devices/system/cpu/cpufreq/boost && -w /sys/devices/system/cpu/cpufreq/boost ]] \
+           && [[ "$(< /sys/devices/system/cpu/cpufreq/boost)" != "1" ]]; then
+            echo 1 > /sys/devices/system/cpu/cpufreq/boost || true
+        fi
+        for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
+            [[ -w "$f" ]] && echo "$val" > "$f" || true
+        done
+    elif [[ -w /sys/devices/system/cpu/cpufreq/boost ]]; then
+        echo "$val" > /sys/devices/system/cpu/cpufreq/boost || true
+    fi
+}
+
 poke_platform_profile() {
     local pfile="${PROFILE_PLATFORM_PROFILE_SYSFS:-}"
     if [[ -n "$pfile" && -r "$pfile" && -w "$pfile" ]]; then
@@ -184,13 +207,11 @@ apply_once() {
         fi
     fi
 
-    # 5. CPU turbo boost
-    if [[ -w /sys/devices/system/cpu/cpufreq/boost ]]; then
-        if (( want_extra == 1 )) && [[ "${ENABLE_DISABLE_BOOST}" == "1" ]]; then
-            echo 0 > /sys/devices/system/cpu/cpufreq/boost
-        else
-            echo 1 > /sys/devices/system/cpu/cpufreq/boost
-        fi
+    # 5. CPU turbo boost (per-policy when available so power-profiles-daemon stays happy)
+    if (( want_extra == 1 )) && [[ "${ENABLE_DISABLE_BOOST}" == "1" ]]; then
+        set_cpu_boost 0
+    else
+        set_cpu_boost 1
     fi
 
     # 6. AMD Panel ABM (panel_power_savings)
@@ -274,7 +295,7 @@ case "${1:-}" in
             echo "=== Live state ==="
             echo "ac_online=$(get_ac_online)  profile=$(get_profile)"
             echo "aspm=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null)"
-            echo "boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)  abm=$(cat /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null)"
+            echo "boost_global=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)  boost_policy0=$(cat /sys/devices/system/cpu/cpufreq/policy0/boost 2>/dev/null)  abm=$(cat /sys/class/drm/card1-eDP-1/amdgpu/panel_power_savings 2>/dev/null)"
             for d in "${PROFILE_PCI_PM_DEVS[@]}"; do
                 echo "pci ${d}: ctrl=$(cat "/sys/bus/pci/devices/${d}/power/control" 2>/dev/null) status=$(cat "/sys/bus/pci/devices/${d}/power/runtime_status" 2>/dev/null)"
             done
